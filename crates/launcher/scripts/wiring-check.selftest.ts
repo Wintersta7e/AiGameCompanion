@@ -317,6 +317,17 @@ const conditionCases: readonly Case[] = [
     expect: ['shape'],
   },
   {
+    name: 'a step with its own timeout passes',
+    files: ci(
+      swap(
+        CLEAN_CI,
+        SUPPLY_CALL,
+        SUPPLY_CALL.replace('        run:', '        timeout-minutes: 10\n        run:'),
+      ),
+    ),
+    expect: [],
+  },
+  {
     name: 'the PR text workflow passes',
     files: { ...ci(CLEAN_CI), '.github/workflows/pr-text.yml': PR_TEXT },
     list: PR_TEXT_LIST,

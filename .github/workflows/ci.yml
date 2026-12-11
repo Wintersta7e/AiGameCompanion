@@ -90,9 +90,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Tauri links against the GTK/WebKit stack on Linux.
       - name: Install system libraries
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libglib2.0-dev libgtk-3-dev libsoup-3.0-dev \
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=30 libglib2.0-dev libgtk-3-dev libsoup-3.0-dev \
             libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -195,7 +196,10 @@ jobs:
           tool: cargo-cyclonedx@${{ steps.pins.outputs.CARGO_CYCLONEDX }}
           fallback: none
       - name: Install LLVM
-        run: sudo apt-get update && sudo apt-get install -y clang llvm lld
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=30 clang llvm lld
       - name: Install the frontend packages
         run: npm ci
         working-directory: crates/launcher
@@ -401,9 +405,10 @@ jobs:
           save-if: false
       # Tauri links against the GTK/WebKit stack on Linux.
       - name: Install system libraries
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libglib2.0-dev libgtk-3-dev libsoup-3.0-dev \
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y -o Acquire::Retries=3 -o Acquire::http::Timeout=30 libglib2.0-dev libgtk-3-dev libsoup-3.0-dev \
             libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

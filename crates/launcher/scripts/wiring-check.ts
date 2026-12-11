@@ -133,6 +133,7 @@ const STEP_KEYS = new Set([
   'env',
   'run',
   'working-directory',
+  'timeout-minutes',
   'continue-on-error',
 ]);
 
