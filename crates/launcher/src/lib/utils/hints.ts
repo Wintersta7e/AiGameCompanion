@@ -6,10 +6,7 @@ export const ANOTHER_HINT_TURN = 'Give me another hint.';
 /** The question "Full answer" sends. */
 export const FULL_ANSWER_TURN = 'Give me the full answer.';
 
-/**
- * The parts of a chat message the follow-ups read.
- * @internal
- */
+/** The parts of a chat message the follow-ups read. */
 export interface ChipMsg {
   role: 'user' | 'assistant';
   content: string;
