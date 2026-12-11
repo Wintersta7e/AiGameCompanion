@@ -1118,11 +1118,13 @@ hygiene_self_tests() {
 
 # Filters knip --debug: prints knip's report and the number of project files
 # knip resolved (the paths of its first "Finding project paths" block), never
-# the debug dump itself.
+# the debug dump itself. knip 6.51+ prints them as a Set whose header states
+# its size (also on one line when short); older ones as an array, one per line.
 knip_project_files() {
 	awk '
 		{ gsub(/\033\[[0-9;]*m/, "") }
 		/^\[[.*]\] / { if (st == 1) st = 3; if ($0 == "[.] Finding project paths" && st == 0) st = 1; next }
+		st == 1 && match($0, /paths: Set\([0-9]+\)/) { n = substr($0, RSTART + 11, RLENGTH - 12) + 0; st = 3; next }
 		st == 1 && /^  paths: \[\]/ { st = 3; next }
 		st == 1 && /^  paths: \[/ { st = 2; next }
 		st == 2 && /^  \]/ { st = 3; next }
@@ -1845,14 +1847,10 @@ declare_table() {
 		count=none cmd="RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --locked"
 	# Coverage is measured only by its own CI job, on the Windows runner:
 	# cargo-xwin has no llvm-cov subcommand. TOTAL counts regions, so it is 0
-	# exactly when no file was measured. --no-rustc-wrapper: with cargo's new
-	# build-dir layout the launcher's rustc command line is long enough that
-	# Windows cargo passes it as an @argfile, which the pinned cargo-llvm-cov's
-	# wrapper cannot read, so the test binary was built without instrumentation
-	# and the report found no data.
+	# exactly when no file was measured.
 	row name='coverage report (Windows tests)' tags=coverage category=non-blocking target=windows \
 		tools=rust,cargo-llvm-cov requires='vite build' count='^TOTAL |^[^ ]+\.rs +[0-9]+ ' zero='^TOTAL +([0-9]+)' \
-		cmd='cargo llvm-cov --workspace --all-features --locked --no-rustc-wrapper'
+		cmd='cargo llvm-cov --workspace --all-features --locked'
 	row name='clippy (Linux host)' tags=rust-host category=both target=linux tools=rust count=none \
 		cmd='cargo clippy --workspace --all-targets --locked -- -D warnings'
 	row name='tests (Linux host)' tags=rust-host category=both target=linux tools=rust,node requires='vite build' \

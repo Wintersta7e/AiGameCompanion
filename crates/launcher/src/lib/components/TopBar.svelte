@@ -202,8 +202,8 @@
       title="Minimize"
       type="button"
     >
-      <svg height="11" viewBox="0 0 12 12" width="11"
-        ><line
+      <svg height="11" viewBox="0 0 12 12" width="11">
+        <line
           stroke="currentColor"
           stroke-linecap="round"
           stroke-width="1.4"
@@ -211,8 +211,8 @@
           x2="10"
           y1="6"
           y2="6"
-        /></svg
-      >
+        />
+      </svg>
     </button>
     <button
       class="w-[30px] h-[30px] grid place-items-center rounded-lg text-t-mid cursor-pointer transition-all duration-150 hover:text-t-hi hover:bg-white/[0.08]"
@@ -221,8 +221,8 @@
       title="Maximize"
       type="button"
     >
-      <svg height="11" viewBox="0 0 12 12" width="11"
-        ><rect
+      <svg height="11" viewBox="0 0 12 12" width="11">
+        <rect
           fill="none"
           height="7.6"
           rx="1.4"
@@ -231,8 +231,8 @@
           width="7.6"
           x="2.2"
           y="2.2"
-        /></svg
-      >
+        />
+      </svg>
     </button>
     <button
       style="--hover: rgba(232,72,72,0.75);"
@@ -245,8 +245,8 @@
       title="Close"
       type="button"
     >
-      <svg height="11" viewBox="0 0 12 12" width="11"
-        ><line
+      <svg height="11" viewBox="0 0 12 12" width="11">
+        <line
           stroke="currentColor"
           stroke-linecap="round"
           stroke-width="1.4"
@@ -262,8 +262,8 @@
           x2="2.4"
           y1="2.4"
           y2="9.6"
-        /></svg
-      >
+        />
+      </svg>
     </button>
   </div>
 </header>

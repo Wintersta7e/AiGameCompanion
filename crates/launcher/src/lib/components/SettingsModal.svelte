@@ -273,21 +273,22 @@
           style="background: radial-gradient(circle at 50% 38%, #fff 0%, color-mix(in oklab, var(--accent) 85%, white) 26%, var(--accent) 60%, transparent 100%); box-shadow: 0 0 14px -3px var(--accent);"
           class="relative w-[22px] h-[22px] rounded-full shrink-0"
         ></span>
-        <span class="font-display text-[15px] font-semibold tracking-[0.04em] text-t-hi"
-          >Settings</span
-        >
+        <span class="font-display text-[15px] font-semibold tracking-[0.04em] text-t-hi">
+          Settings
+        </span>
         <span
           class="font-mono text-[9px] text-t-lo px-[6px] py-[2px] rounded border border-line leading-tight"
-          >SAGE · {VERSION}</span
         >
+          SAGE · {VERSION}
+        </span>
         <button
           class="ml-auto w-[30px] h-[30px] grid place-items-center rounded-lg text-t-mid cursor-pointer transition-colors duration-150 hover:text-white hover:bg-white/[0.06]"
           aria-label="Close settings"
           onclick={() => void closeModal()}
           type="button"
         >
-          <svg height="12" viewBox="0 0 12 12" width="12"
-            ><line
+          <svg height="12" viewBox="0 0 12 12" width="12">
+            <line
               stroke="currentColor"
               stroke-linecap="round"
               stroke-width="1.4"
@@ -303,8 +304,8 @@
               x2="2.4"
               y1="2.4"
               y2="9.6"
-            /></svg
-          >
+            />
+          </svg>
         </button>
       </div>
 
@@ -396,10 +397,11 @@
                       stroke-width="1.6"
                       viewBox="0 0 24 24"
                       width="16"
-                      ><path
-                        d="M17.9 17.9A10.4 10.4 0 0 1 12 20C5 20 1 12 1 12a19 19 0 0 1 5.1-6M9.9 4.2A10.4 10.4 0 0 1 12 4c7 0 11 8 11 8a19 19 0 0 1-2.2 3.2M1 1l22 22"
-                      /></svg
                     >
+                      <path
+                        d="M17.9 17.9A10.4 10.4 0 0 1 12 20C5 20 1 12 1 12a19 19 0 0 1 5.1-6M9.9 4.2A10.4 10.4 0 0 1 12 4c7 0 11 8 11 8a19 19 0 0 1-2.2 3.2M1 1l22 22"
+                      />
+                    </svg>
                   {:else}
                     <svg
                       fill="none"
@@ -410,27 +412,30 @@
                       stroke-width="1.6"
                       viewBox="0 0 24 24"
                       width="16"
-                      ><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle
+                    >
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle
                         cx="12"
                         cy="12"
                         r="3"
-                      /></svg
-                    >
+                      />
+                    </svg>
                   {/if}
                 </button>
               </div>
               <div class="flex items-center justify-between mt-1.5">
-                <span class="font-mono text-[9.5px] text-t-lo"
-                  >stored locally · sent only to Google{keySaving ? ' · saving…' : ''}</span
-                >
+                <span class="font-mono text-[9.5px] text-t-lo">
+                  stored locally · sent only to Google{keySaving ? ' · saving…' : ''}
+                </span>
                 <button
                   style="color: var(--accent);"
                   class="text-[11px] cursor-pointer"
                   onclick={() => {
                     openLink(KEY_URL);
                   }}
-                  type="button">Get a key ↗</button
+                  type="button"
                 >
+                  Get a key ↗
+                </button>
               </div>
               <div class="text-[11.5px] text-t-mid mt-3 mb-1.5">Model</div>
               <select
@@ -476,9 +481,9 @@
                     : ''}
                 </div>
               </div>
-              <span class="ml-auto pill {availability.claude ? 'ok' : 'off'}"
-                >{availability.claude ? 'Detected' : 'Not found'}</span
-              >
+              <span class="ml-auto pill {availability.claude ? 'ok' : 'off'}">
+                {availability.claude ? 'Detected' : 'Not found'}
+              </span>
             </div>
 
             <!-- Codex -->
@@ -499,16 +504,16 @@
                     : ''}
                 </div>
               </div>
-              <span class="ml-auto pill {availability.openai ? 'ok' : 'off'}"
-                >{availability.openai ? 'Detected' : 'Not found'}</span
-              >
+              <span class="ml-auto pill {availability.openai ? 'ok' : 'off'}">
+                {availability.openai ? 'Detected' : 'Not found'}
+              </span>
             </div>
 
             <!-- CLI detail + recheck -->
             <div class="flex items-center justify-between mb-5">
-              <span class="font-mono text-[9.5px] text-t-lo max-w-[60%]"
-                >CLIs detected on PATH, then inside WSL.</span
-              >
+              <span class="font-mono text-[9.5px] text-t-lo max-w-[60%]">
+                CLIs detected on PATH, then inside WSL.
+              </span>
               <button
                 style="background: var(--color-ink-2);"
                 class="flex items-center gap-[7px] px-[13px] py-[8px] rounded-[9px] border border-line text-[12px] text-t-mid cursor-pointer transition-colors hover:text-t-hi disabled:opacity-60"
@@ -525,8 +530,10 @@
                   stroke-linejoin="round"
                   stroke-width="1.8"
                   viewBox="0 0 24 24"
-                  width="13"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg
+                  width="13"
                 >
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
+                </svg>
                 {rechecking ? 'Re-checking…' : 'Re-check CLIs'}
               </button>
             </div>
@@ -606,13 +613,15 @@
                 stroke-linejoin="round"
                 stroke-width="1.7"
                 viewBox="0 0 24 24"
-                width="15"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.01" /></svg
+                width="15"
               >
-              <span class="text-[12px] text-t-mid leading-relaxed"
-                >Chords are fixed in this build (they avoid <span class="font-mono text-[11px]"
-                  >Ctrl+Alt</span
-                > / AltGr conflicts). Rebinding lands in a later update.</span
-              >
+                <circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.01" />
+              </svg>
+              <span class="text-[12px] text-t-mid leading-relaxed">
+                Chords are fixed in this build (they avoid <span class="font-mono text-[11px]">
+                  Ctrl+Alt
+                </span> / AltGr conflicts). Rebinding lands in a later update.
+              </span>
             </div>
           {:else if section === 'launcher'}
             <h2 class="font-display text-[16px] font-semibold text-t-hi mb-1">Launcher</h2>
@@ -646,8 +655,10 @@
                 class="px-[14px] py-[9px] rounded-[10px] border border-line text-[12.5px] text-t-mid cursor-pointer transition-colors hover:text-t-hi disabled:opacity-50 disabled:cursor-default"
                 disabled={deleting}
                 onclick={deleteSavedChats}
-                type="button">Delete all saved chats</button
+                type="button"
               >
+                Delete all saved chats
+              </button>
               {#if deleteResult}
                 <div class="mt-2 text-[12px] text-t-mid">{deleteResult}</div>
               {/if}
@@ -675,9 +686,9 @@
                 class="flex items-center justify-between px-[15px] py-[11px] border-b border-line-2"
               >
                 <span class="text-[12.5px] text-t-mid">Data folder</span>
-                <span class="font-mono text-[10.5px] text-t-lo"
-                  >%APPDATA%\com.aigamecompanion.launcher</span
-                >
+                <span class="font-mono text-[10.5px] text-t-lo">
+                  %APPDATA%\com.aigamecompanion.launcher
+                </span>
               </div>
               <div class="flex items-center justify-between px-[15px] py-[11px]">
                 <span class="text-[12.5px] text-t-mid">Capture backend</span>
@@ -689,14 +700,18 @@
                 style="background: var(--color-ink-2);"
                 class="flex-1 py-[11px] rounded-[10px] border border-line text-[12.5px] text-t-mid cursor-pointer transition-colors hover:text-t-hi"
                 onclick={openConfigFolder}
-                type="button">Open config folder</button
+                type="button"
               >
+                Open config folder
+              </button>
               <button
                 style="background: var(--color-ink-2);"
                 class="flex-1 py-[11px] rounded-[10px] border border-line text-[12.5px] text-t-mid cursor-pointer transition-colors hover:text-t-hi"
                 onclick={openLogs}
-                type="button">Open logs</button
+                type="button"
               >
+                Open logs
+              </button>
             </div>
           {/if}
         </div>
@@ -713,8 +728,10 @@
           <button
             class="px-4 py-2 rounded-[9px] text-[12.5px] font-medium text-t-mid cursor-pointer transition-colors hover:text-t-hi hover:bg-white/[0.05]"
             onclick={() => void closeModal()}
-            type="button">Cancel</button
+            type="button"
           >
+            Cancel
+          </button>
           <button
             style="background: var(--accent); color: #0b0b0d;"
             class="px-[18px] py-2 rounded-[9px] text-[12.5px] font-semibold cursor-pointer transition-all enabled:hover:brightness-110 disabled:opacity-60"
