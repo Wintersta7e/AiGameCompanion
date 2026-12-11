@@ -1118,11 +1118,13 @@ hygiene_self_tests() {
 
 # Filters knip --debug: prints knip's report and the number of project files
 # knip resolved (the paths of its first "Finding project paths" block), never
-# the debug dump itself.
+# the debug dump itself. knip 6.51+ prints them as a Set whose header states
+# its size (also on one line when short); older ones as an array, one per line.
 knip_project_files() {
 	awk '
 		{ gsub(/\033\[[0-9;]*m/, "") }
 		/^\[[.*]\] / { if (st == 1) st = 3; if ($0 == "[.] Finding project paths" && st == 0) st = 1; next }
+		st == 1 && match($0, /paths: Set\([0-9]+\)/) { n = substr($0, RSTART + 11, RLENGTH - 12) + 0; st = 3; next }
 		st == 1 && /^  paths: \[\]/ { st = 3; next }
 		st == 1 && /^  paths: \[/ { st = 2; next }
 		st == 2 && /^  \]/ { st = 3; next }
