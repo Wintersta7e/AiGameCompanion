@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.2.2 - 2026-12-11
+
+### Security
+
+- **`serde_json` is updated to 1.0.157** for published advisories
+  (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
+- **`serde` and `pin-project-lite` move off releases their authors withdrew.**
+- **The build tools' `cross-spawn` and `minimatch` are updated** for published
+  advisories. They are used only to check the code and are not part of the
+  launcher.
+
+### Changed
+
+- **The launcher runs on Tauri 2.13**, with its JavaScript API and its runtime
+  on the same minor version.
+
+### Infrastructure
+
+- **The project builds with Rust 1.100.1** and dependencies are refreshed.
+- **CI fails fast on a stalled package mirror.** Package installs on Linux jobs
+  retry with a timeout, and each install step stops after ten minutes instead
+  of holding a job for most of an hour.
+- **The coverage tool is updated** and no longer needs a workaround for a
+  compiler-argument bug.
+
 ## 2.2.1 - 2026-11-23
 
 ### Fixed
