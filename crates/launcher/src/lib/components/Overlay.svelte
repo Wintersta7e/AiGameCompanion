@@ -936,8 +936,10 @@
             stroke-linejoin="round"
             stroke-width="1.7"
             viewBox="0 0 24 24"
-            width="15"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg
+            width="15"
           >
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
+          </svg>
         </button>
         <button
           class="icon-btn"
@@ -954,8 +956,10 @@
             stroke-linejoin="round"
             stroke-width="1.9"
             viewBox="0 0 24 24"
-            width="15"><path d="M6 9l6 6 6-6" /></svg
+            width="15"
           >
+            <path d="M6 9l6 6 6-6" />
+          </svg>
         </button>
       </div>
     </div>
@@ -978,9 +982,9 @@
       {#if game?.linked}
         <span class="linked-pill"><span class="d"></span>linked</span>
       {:else if game?.exe}
-        <button class="link-btn" onclick={linkGame} title={game.exe} type="button"
-          >Link {exeFile} for this session</button
-        >
+        <button class="link-btn" onclick={linkGame} title={game.exe} type="button">
+          Link {exeFile} for this session
+        </button>
       {/if}
     </div>
 
@@ -1002,8 +1006,9 @@
             stroke-width="1.7"
             viewBox="0 0 24 24"
             width="14"
-            ><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg
           >
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
           Chat
         </button>
         <button
@@ -1021,10 +1026,11 @@
             stroke-width="1.7"
             viewBox="0 0 24 24"
             width="14"
-            ><circle cx="12" cy="12" r="9" /><path
-              d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"
-            /></svg
           >
+            <circle cx="12" cy="12" r="9" /><path
+              d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"
+            />
+          </svg>
           Translate
         </button>
       </div>
@@ -1061,8 +1067,10 @@
                       stroke-linejoin="round"
                       stroke-width="2.2"
                       viewBox="0 0 24 24"
-                      width="15"><path d="M5 13l4 4L19 7" /></svg
+                      width="15"
                     >
+                      <path d="M5 13l4 4L19 7" />
+                    </svg>
                   </span>
                 {/if}
               </button>
@@ -1128,10 +1136,10 @@
               {#if m.role === 'user'}
                 <div class="msg user">
                   {#if m.screenshot}
-                    <span class="frame-chip"
-                      >{#if m.thumb}<canvas class="thumb" use:showBitmap={m.thumb}
-                        ></canvas>{:else}<span class="thumb"></span>{/if}frame · WGC</span
-                    >
+                    <span class="frame-chip">
+                      {#if m.thumb}<canvas class="thumb" use:showBitmap={m.thumb}
+                        ></canvas>{:else}<span class="thumb"></span>{/if}frame · WGC
+                    </span>
                   {/if}
                   <div class="bubble">{m.content}</div>
                 </div>
@@ -1163,8 +1171,10 @@
                         {m.model}{m.streaming ? ' · streaming' : ''}{#if copyable(m)}<button
                             class="copy-btn"
                             onclick={() => copyAnswer(m.content, i)}
-                            type="button">{copiedIndex === i ? 'Copied' : 'Copy'}</button
-                          >{/if}
+                            type="button"
+                          >
+                            {copiedIndex === i ? 'Copied' : 'Copy'}
+                          </button>{/if}
                       </div>
                     {/if}
                   </div>
@@ -1173,12 +1183,12 @@
             {/each}
             {#if hintChips}
               <div class="chips">
-                <button class="chip" onclick={() => send(ANOTHER_HINT_TURN)} type="button"
-                  >Another hint</button
-                >
-                <button class="chip" onclick={() => send(FULL_ANSWER_TURN)} type="button"
-                  >Full answer</button
-                >
+                <button class="chip" onclick={() => send(ANOTHER_HINT_TURN)} type="button">
+                  Another hint
+                </button>
+                <button class="chip" onclick={() => send(FULL_ANSWER_TURN)} type="button">
+                  Full answer
+                </button>
               </div>
             {/if}
             {#if recap.line}
@@ -1188,8 +1198,10 @@
                   <button
                     class="chip"
                     onclick={() => send(RECAP_QUESTION, { recap: true })}
-                    type="button">{RECAP_QUESTION}</button
+                    type="button"
                   >
+                    {RECAP_QUESTION}
+                  </button>
                 {/if}
               </div>
             {/if}
@@ -1208,15 +1220,19 @@
                   class="recapture live"
                   disabled={!canTakeShot}
                   onclick={() => takeShot('chat')}
-                  type="button">Retake</button
+                  type="button"
                 >
+                  Retake
+                </button>
                 <button
                   class="recapture live"
                   onclick={() => {
                     removeShot('chat');
                   }}
-                  type="button">Remove</button
+                  type="button"
                 >
+                  Remove
+                </button>
               </div>
               <div class="shot-hint">To capture a new moment, hide Sage and open it again.</div>
             </div>
@@ -1228,8 +1244,10 @@
                   class="recapture live"
                   disabled={!canTakeShot}
                   onclick={() => takeShot('chat')}
-                  type="button">Retake</button
+                  type="button"
                 >
+                  Retake
+                </button>
               </div>
             </div>
           {/if}
@@ -1252,12 +1270,13 @@
                 stroke-width="1.7"
                 viewBox="0 0 24 24"
                 width="18"
-                ><rect height="18" rx="2" width="18" x="3" y="3" /><circle
+              >
+                <rect height="18" rx="2" width="18" x="3" y="3" /><circle
                   cx="8.5"
                   cy="8.5"
                   r="1.5"
-                /><path d="M21 15l-5-5L5 21" /></svg
-              >
+                /><path d="M21 15l-5-5L5 21" />
+              </svg>
             </button>
             <button
               class="attach-btn hints-btn"
@@ -1277,10 +1296,11 @@
                 stroke-width="1.7"
                 viewBox="0 0 24 24"
                 width="18"
-                ><path
-                  d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2V16h5v-.2c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3z"
-                /></svg
               >
+                <path
+                  d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2V16h5v-.2c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3z"
+                />
+              </svg>
             </button>
             <input
               bind:this={inputEl}
@@ -1296,9 +1316,9 @@
             />
             {#if asking}
               <button class="send-btn" aria-label="Stop" onclick={stop} title="Stop" type="button">
-                <svg fill="currentColor" height="13" viewBox="0 0 24 24" width="13"
-                  ><rect height="14" rx="2" width="14" x="5" y="5" /></svg
-                >
+                <svg fill="currentColor" height="13" viewBox="0 0 24 24" width="13">
+                  <rect height="14" rx="2" width="14" x="5" y="5" />
+                </svg>
               </button>
             {:else}
               <button
@@ -1309,9 +1329,9 @@
                 title="Send"
                 type="button"
               >
-                <svg fill="currentColor" height="17" viewBox="0 0 24 24" width="17"
-                  ><path d="M3 11l18-8-8 18-2-7-8-3z" /></svg
-                >
+                <svg fill="currentColor" height="17" viewBox="0 0 24 24" width="17">
+                  <path d="M3 11l18-8-8 18-2-7-8-3z" />
+                </svg>
               </button>
             {/if}
           </div>
@@ -1368,16 +1388,20 @@
                 class="recapture live"
                 disabled={!canRetakeTranslate}
                 onclick={() => takeShot('translate')}
-                type="button">Retake</button
+                type="button"
               >
+                Retake
+              </button>
               <button
                 class="recapture live"
                 disabled={translateBusy}
                 onclick={() => {
                   removeShot('translate');
                 }}
-                type="button">Remove</button
+                type="button"
               >
+                Remove
+              </button>
             </div>
             <div class="shot-hint">To capture a new moment, hide Sage and open it again.</div>
           </div>
@@ -1389,8 +1413,10 @@
                 class="recapture live"
                 disabled={!canRetakeTranslate}
                 onclick={() => takeShot('translate')}
-                type="button">Retake</button
+                type="button"
               >
+                Retake
+              </button>
             </div>
           </div>
         {/if}
@@ -1401,14 +1427,17 @@
             disabled={!canTranslate}
             onclick={runTranslate}
             type="button"
-            >{sendableShot(translateShot) === null ? 'Take screenshot' : 'Translate'}</button
           >
+            {sendableShot(translateShot) === null ? 'Take screenshot' : 'Translate'}
+          </button>
           <button
             class="recapture live"
             disabled={!translateText}
             onclick={copyTranslation}
-            type="button">Copy</button
+            type="button"
           >
+            Copy
+          </button>
         </div>
       </div>
     {/if}

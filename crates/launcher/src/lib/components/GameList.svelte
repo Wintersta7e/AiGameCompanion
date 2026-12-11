@@ -32,9 +32,9 @@
   <!-- header -->
   <div class="px-[15px] pt-[18px] pb-3 shrink-0">
     <div class="flex items-center justify-between mb-[13px]">
-      <span class="font-display text-[10.5px] font-semibold tracking-[0.2em] text-t-lo"
-        >LINKED GAMES</span
-      >
+      <span class="font-display text-[10.5px] font-semibold tracking-[0.2em] text-t-lo">
+        LINKED GAMES
+      </span>
       <span
         style="background: rgba(255,255,255,0.045);"
         class="font-mono text-[10px] text-t-mid px-2 py-0.5 rounded-[7px]"

@@ -89,20 +89,27 @@
 
 {#snippet inline(nodes: MdNode[])}
   {#each nodes as node, i (i)}
-    {#if node.kind === 'text'}{node.text}{:else if node.kind === 'strong'}<strong
-        >{@render inline(node.children)}</strong
-      >{:else if node.kind === 'em'}<em>{@render inline(node.children)}</em
-      >{:else if node.kind === 'del'}<del>{@render inline(node.children)}</del
-      >{:else if node.kind === 'codeInline'}<code>{node.text}</code>{:else if node.kind === 'br'}<br
+    {#if node.kind === 'text'}{node.text}{:else if node.kind === 'strong'}<strong>
+        {@render inline(node.children)}
+      </strong>{:else if node.kind === 'em'}<em>
+        {@render inline(node.children)}
+      </em>{:else if node.kind === 'del'}<del>
+        {@render inline(node.children)}
+      </del>{:else if node.kind === 'codeInline'}<code>
+        {node.text}
+      </code>{:else if node.kind === 'br'}<br
       />{:else if node.kind === 'link'}{#if isActionableLink(node.href, complete)}<button
           class="md-link"
           onclick={() => {
             openLink(node.href);
           }}
           title={node.href}
-          type="button">{@render inline(node.children)}</button
-        >{:else}<span class="md-link inert">{@render inline(node.children)}</span
-        >{/if}{:else}{@render block(node, false)}{/if}
+          type="button"
+        >
+          {@render inline(node.children)}
+        </button>{:else}<span class="md-link inert">
+          {@render inline(node.children)}
+        </span>{/if}{:else}{@render block(node, false)}{/if}
   {/each}
 {/snippet}
 

@@ -151,13 +151,15 @@
           <span
             style="color: var(--accent);"
             class="font-display text-[10px] font-semibold tracking-[0.18em] uppercase"
-            >Companion bound</span
           >
+            Companion bound
+          </span>
           <span
             style="color: {statusColor}; background: color-mix(in oklab, {statusColor} 15%, transparent); border: 1px solid color-mix(in oklab, {statusColor} 32%, transparent);"
             class="px-[11px] py-1 rounded-full font-display text-[10px] font-semibold tracking-[0.1em] uppercase"
-            >{statusLabel}</span
           >
+            {statusLabel}
+          </span>
         </div>
         <h1
           style="text-shadow: 0 2px 24px rgba(0,0,0,0.5);"
@@ -173,8 +175,9 @@
             ></span>
             {capSource(game.source)}
           </span>
-          {#if game.exe_name}<span class="font-mono text-[11px] text-t-lo">{game.exe_name}</span
-            >{/if}
+          {#if game.exe_name}<span class="font-mono text-[11px] text-t-lo">
+              {game.exe_name}
+            </span>{/if}
         </div>
       </div>
     </div>
@@ -285,9 +288,9 @@
             }}
             type="button"
           >
-            <svg fill="currentColor" height="15" viewBox="0 0 24 24" width="15"
-              ><polygon points="6 4 20 12 6 20 6 4" /></svg
-            >
+            <svg fill="currentColor" height="15" viewBox="0 0 24 24" width="15">
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
             {launchLabel}
           </button>
           <button
@@ -297,8 +300,10 @@
             onmouseenter={fileBtnEnter}
             onmouseleave={fileBtnLeave}
             title="Open launcher.log"
-            type="button">Logs</button
+            type="button"
           >
+            Logs
+          </button>
           <div class="ml-auto flex items-center gap-[9px]">
             <span
               style="background: {statusColor}; box-shadow: 0 0 9px {statusColor};"
@@ -336,14 +341,16 @@
       <!-- COMPANION SETUP -->
       <div style="animation: fade-up 0.5s ease 0.18s both;">
         <div class="flex items-center justify-between mb-[13px] pb-2.5 border-b border-line">
-          <span class="font-display text-[11px] font-semibold tracking-[0.16em] text-t-lo"
-            >COMPANION SETUP</span
-          >
+          <span class="font-display text-[11px] font-semibold tracking-[0.16em] text-t-lo">
+            COMPANION SETUP
+          </span>
           <button
             class="font-mono text-[10px] text-t-lo cursor-pointer transition-colors hover:text-t-mid"
             onclick={() => onOpenSettings?.()}
-            type="button">manage in Settings →</button
+            type="button"
           >
+            manage in Settings →
+          </button>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
           <!-- provider -->
@@ -352,14 +359,14 @@
             class="flex items-center justify-between px-[15px] py-[13px] rounded-[11px] border border-line"
           >
             <span class="text-[12.5px] text-t-mid">AI provider</span>
-            <span class="flex items-center gap-[7px]"
-              ><span
+            <span class="flex items-center gap-[7px]">
+              <span
                 style="background: {prov.dot}; box-shadow: 0 0 6px {prov.dot};"
                 class="w-[7px] h-[7px] rounded-full"
-              ></span><span class="font-display text-[12.5px] font-medium text-t-hi"
-                >{prov.label}</span
-              ></span
-            >
+              ></span><span class="font-display text-[12.5px] font-medium text-t-hi">
+                {prov.label}
+              </span>
+            </span>
           </div>
           <!-- model -->
           <div
@@ -369,8 +376,10 @@
             <span class="text-[12.5px] text-t-mid">Model</span>
             <span
               style="color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, transparent);"
-              class="font-mono text-[11px] px-[9px] py-[3px] rounded-md">{model}</span
+              class="font-mono text-[11px] px-[9px] py-[3px] rounded-md"
             >
+              {model}
+            </span>
           </div>
           <!-- overlay hotkey -->
           <div
@@ -381,8 +390,9 @@
             <span
               style="background: var(--color-ink-3); border: 1px solid var(--color-line); box-shadow: 0 1.5px 0 rgba(0,0,0,0.4);"
               class="font-mono text-[11px] text-t-hi px-[9px] py-[3px] rounded-md"
-              >Ctrl+Shift+G</span
             >
+              Ctrl+Shift+G
+            </span>
           </div>
           <!-- translate hotkey -->
           <div
@@ -393,8 +403,9 @@
             <span
               style="background: var(--color-ink-3); border: 1px solid var(--color-line); box-shadow: 0 1.5px 0 rgba(0,0,0,0.4);"
               class="font-mono text-[11px] text-t-hi px-[9px] py-[3px] rounded-md"
-              >Ctrl+Shift+T</span
             >
+              Ctrl+Shift+T
+            </span>
           </div>
         </div>
       </div>
