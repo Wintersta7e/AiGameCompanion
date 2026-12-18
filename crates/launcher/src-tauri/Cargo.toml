@@ -50,7 +50,7 @@ png = "0.18"
 # that applications should not depend on it -- they should use keyring-core
 # instead. Revisit only as a move to keyring-core, not as a version bump.
 keyring = { version = "3", features = ["windows-native"] }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
