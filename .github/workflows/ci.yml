@@ -186,12 +186,12 @@ jobs:
           cache: npm
           cache-dependency-path: crates/launcher/package-lock.json
       - name: Install cargo-xwin
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-xwin@${{ steps.pins.outputs.CARGO_XWIN }}
           fallback: none
       - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-cyclonedx@${{ steps.pins.outputs.CARGO_CYCLONEDX }}
           fallback: none
@@ -238,12 +238,12 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install cargo-deny
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-deny@${{ steps.pins.outputs.CARGO_DENY }}
           fallback: none
       - name: Install osv-scanner
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: osv-scanner@${{ steps.pins.outputs.OSV_SCANNER }}
           fallback: none
@@ -297,7 +297,7 @@ jobs:
           tar xzf "$archive" -C "$RUNNER_TEMP/bin" actionlint
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Install zizmor
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: zizmor@${{ steps.pins.outputs.ZIZMOR }}
           fallback: none
@@ -367,7 +367,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Install typos
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: typos@${{ steps.pins.outputs.TYPOS }}
           fallback: none
@@ -501,7 +501,7 @@ jobs:
         run: npm ci
         working-directory: crates/launcher
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-llvm-cov@${{ steps.pins.outputs.CARGO_LLVM_COV }}
           fallback: none
