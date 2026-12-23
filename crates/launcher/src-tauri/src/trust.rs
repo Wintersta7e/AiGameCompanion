@@ -50,7 +50,7 @@ pub(crate) fn navigation_guard<R: Runtime>(dev_url: Option<Url>) -> TauriPlugin<
 #[cfg(test)]
 mod tests {
     use super::is_app_url;
-    use crate::util::count_in_frontend;
+    use crate::util::{FrontendScan, count_in_frontend};
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use tauri::http::HeaderMap;
@@ -210,6 +210,67 @@ mod tests {
         assert_eq!(handler_set, manifest_set);
     }
 
+    /// The permissions `capability` grants, sorted.
+    fn permissions_of(capability: &serde_json::Value) -> Vec<String> {
+        let mut permissions: Vec<String> = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .map_or_else(|| entry.to_string(), str::to_owned)
+            })
+            .collect();
+        permissions.sort();
+        permissions
+    }
+
+    /// What `capability` says wrong outside its permissions: its windows, remote
+    /// pages and, for the overlay, its description.
+    fn wrong_header(file: &str, window: &str, capability: &serde_json::Value) -> Vec<String> {
+        let mut failures = Vec::new();
+        if capability["windows"] != serde_json::json!([window]) {
+            failures.push(format!("{file}: windows {}", capability["windows"]));
+        }
+        if capability.get("remote").is_some() {
+            failures.push(format!("{file}: grants remote pages"));
+        }
+        if window == "overlay" && capability["description"] != OVERLAY_DESCRIPTION {
+            failures.push(format!("{file}: description {}", capability["description"]));
+        }
+        failures
+    }
+
+    /// Where `permissions` differ from the `core` and `app` lists, and, in the
+    /// overlay's file, each whole default set they grant.
+    fn wrong_permissions(
+        file: &str,
+        permissions: &[String],
+        core: &[&str],
+        app: &[&str],
+    ) -> Vec<String> {
+        let mut failures = Vec::new();
+        let mut expected: Vec<String> = core
+            .iter()
+            .map(|&entry| entry.to_owned())
+            .chain(app.iter().map(|command| allow(command)))
+            .collect();
+        expected.sort();
+        if permissions != expected {
+            failures.push(format!("{file}: {permissions:?}, expected {expected:?}"));
+        }
+        if file == "overlay.json" {
+            for entry in permissions
+                .iter()
+                .filter(|entry| entry.ends_with(":default"))
+            {
+                failures.push(format!("{file}: {entry} grants a whole default set"));
+            }
+        }
+        failures
+    }
+
     #[test]
     fn capabilities_grant_exact_lists() {
         let mut dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities"));
@@ -236,49 +297,15 @@ mod tests {
         for (file, window, app, core) in windows {
             let text = std::fs::read_to_string(dir.join(file)).unwrap();
             let capability: serde_json::Value = serde_json::from_str(&text).unwrap();
-            if capability["windows"] != serde_json::json!([window]) {
-                failures.push(format!("{file}: windows {}", capability["windows"]));
-            }
-            if capability.get("remote").is_some() {
-                failures.push(format!("{file}: grants remote pages"));
-            }
-            let mut permissions: Vec<String> = capability["permissions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| {
-                    entry
-                        .as_str()
-                        .map_or_else(|| entry.to_string(), str::to_owned)
-                })
-                .collect();
-            permissions.sort();
-            let mut expected: Vec<String> = core
-                .iter()
-                .map(|&entry| entry.to_owned())
-                .chain(app.iter().map(|command| allow(command)))
-                .collect();
-            expected.sort();
-            if permissions != expected {
-                failures.push(format!("{file}: {permissions:?}, expected {expected:?}"));
-            }
+            let permissions = permissions_of(&capability);
+            failures.extend(wrong_header(file, window, &capability));
+            failures.extend(wrong_permissions(file, &permissions, core, app));
             for entry in &permissions {
                 if entry.starts_with("allow-") {
                     granted.insert(entry.clone());
                     if !manifest.iter().any(|command| allow(command) == *entry) {
                         failures.push(format!("{file}: {entry} names no app command"));
                     }
-                }
-            }
-            if window == "overlay" {
-                for entry in permissions
-                    .iter()
-                    .filter(|entry| entry.ends_with(":default"))
-                {
-                    failures.push(format!("{file}: {entry} grants a whole default set"));
-                }
-                if capability["description"] != OVERLAY_DESCRIPTION {
-                    failures.push(format!("{file}: description {}", capability["description"]));
                 }
             }
             let app_count = permissions
@@ -467,21 +494,12 @@ mod tests {
         "setOptions",
     ];
 
-    #[test]
-    fn frontend_has_one_html_sink() {
-        const SINKS: [&str; 2] = ["innerHTML", "attachShadow"];
-        const MARKED: &str = "from 'marked'";
-        const OPEN_URL: &str = "'open_url'";
-        let needles: Vec<&str> = SINKS
-            .iter()
-            .chain(&NEVER_IN_FRONTEND)
-            .chain(&["<style", MARKED, OPEN_URL])
-            .copied()
-            .collect();
-        let scan = count_in_frontend(&needles);
-        let hits_of = |needle: &str| &scan.hits[needles.iter().position(|n| *n == needle).unwrap()];
-        let has = |file: &str| scan.files.iter().any(|scanned| scanned == Path::new(file));
+    fn was_scanned(scan: &FrontendScan, file: &str) -> bool {
+        scan.files.iter().any(|scanned| scanned == Path::new(file))
+    }
 
+    /// Print how many files of each kind were scanned and where each needle is.
+    fn print_scan(needles: &[&str], scan: &FrontendScan) {
         for kind in ["svelte", "ts", "js", "html"] {
             let count = scan
                 .files
@@ -497,7 +515,11 @@ mod tests {
                 println!("  {}:{line}", file.display());
             }
         }
+    }
 
+    /// A failure for each file the scan must have read and did not.
+    fn unscanned_files(scan: &FrontendScan) -> Vec<String> {
+        let has = |file: &str| was_scanned(scan, file);
         let mut failures = Vec::new();
         let mut required = vec!["src/lib/components/Overlay.svelte"];
         if has("src/lib/components/Markdown.svelte") || has("src/lib/utils/markdown.ts") {
@@ -511,6 +533,27 @@ mod tests {
                 failures.push(format!("{file} was not scanned"));
             }
         }
+        failures
+    }
+
+    #[test]
+    fn frontend_has_one_html_sink() {
+        const SINKS: [&str; 2] = ["innerHTML", "attachShadow"];
+        const MARKED: &str = "from 'marked'";
+        const OPEN_URL: &str = "'open_url'";
+        let needles: Vec<&str> = SINKS
+            .iter()
+            .chain(&NEVER_IN_FRONTEND)
+            .chain(&["<style", MARKED, OPEN_URL])
+            .copied()
+            .collect();
+        let scan = count_in_frontend(&needles);
+        let hits_of = |needle: &str| &scan.hits[needles.iter().position(|n| *n == needle).unwrap()];
+        let has = |file: &str| was_scanned(&scan, file);
+
+        print_scan(&needles, &scan);
+
+        let mut failures = unscanned_files(&scan);
         let suggestion = has(SUGGESTION);
         for sink in SINKS {
             let hits = hits_of(sink);

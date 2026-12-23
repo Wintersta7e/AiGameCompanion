@@ -1370,15 +1370,18 @@ mod tests {
         }
     }
 
+    /// Complete `take`, the newest into its slot, with an image of `fill`.
+    fn held_in(store: &ShotStore, take: Take, fill: u8) -> ShotInfo {
+        store
+            .complete(take, TARGET, None, prepared(fill))
+            .unwrap()
+            .expect("the newest take into its slot is held")
+    }
+
     #[test]
     fn shot_store_ids_slots_epoch() {
         let store = ShotStore::default();
-        let hold = |take: Take, fill: u8| {
-            store
-                .complete(take, TARGET, None, prepared(fill))
-                .unwrap()
-                .expect("the newest take into its slot is held")
-        };
+        let hold = |take: Take, fill: u8| held_in(&store, take, fill);
         let first = hold(store.begin(ShotSlot::Chat), 1);
         let second = hold(store.begin(ShotSlot::Chat), 2);
         println!("chat: {first:?} then {second:?}");
@@ -1410,6 +1413,16 @@ mod tests {
         assert_eq!(store.png(second.id), None, "a removed screenshot is gone");
         assert!(store.png(third.id).is_some(), "the other slot is kept");
         let second = hold(store.begin(ShotSlot::Chat), 2);
+        a_clear_drops_both_slots_and_the_take_in_progress(&store, second.id, third.id);
+    }
+
+    /// Clearing `store`, which holds the chat shot `chat` and the translate shot
+    /// `translate`, also ends a take in progress.
+    fn a_clear_drops_both_slots_and_the_take_in_progress(
+        store: &ShotStore,
+        chat: u64,
+        translate: u64,
+    ) {
         let before_clear = store.begin(ShotSlot::Chat);
 
         assert_eq!(store.clear(), 2, "both slots were full");
@@ -1417,7 +1430,7 @@ mod tests {
             !store.is_current(before_clear),
             "a clear ends the take in progress"
         );
-        assert_eq!((store.png(second.id), store.png(third.id)), (None, None));
+        assert_eq!((store.png(chat), store.png(translate)), (None, None));
         let stale = store.complete(before_clear, TARGET, None, prepared(4));
         println!("completion with the epoch before the clear: {stale:?}");
         assert!(stale.is_err(), "a take that outlived a clear is dropped");
@@ -1426,8 +1439,8 @@ mod tests {
             fresh.epoch, before_clear.epoch,
             "a clear starts a new epoch"
         );
-        let next = hold(fresh, 5);
-        assert_eq!(next.id, second.id + 1, "the stale completion took no id");
+        let next = held_in(store, fresh, 5);
+        assert_eq!(next.id, chat + 1, "the stale completion took no id");
         assert_eq!(store.clear(), 1, "the stale completion held nothing");
     }
 
@@ -1476,21 +1489,36 @@ mod tests {
         serde_json::from_str(r#"{"x":0,"y":0.5,"w":1,"h":0.5}"#).unwrap()
     }
 
+    /// A claim: case, held, requested, target, `accepts_image`, expected.
+    type ClaimRow<'a> = (
+        &'a str,
+        Option<&'a HeldShot>,
+        Option<u64>,
+        Option<(i64, u32)>,
+        bool,
+        Result<bool, ShotRefusal>,
+    );
+
     #[test]
     fn claim_table() {
-        use ShotRefusal::{Gone, NotAccepted, OtherTarget};
         let shot = held(5);
         let other = Some((43, 7));
-        // Each row: case, held, requested, target, accepts_image, expected.
-        let rows = [
-            (
-                "text only",
-                Some(&shot),
-                None,
-                Some(TARGET),
-                true,
-                Ok(false),
-            ),
+        let rows = claim_rows(&shot, other);
+        for (case, held, requested, target, accepts, expected) in rows {
+            let got = claim_shot(held, requested, target, None, accepts);
+            println!("{case}: {got:?}");
+            assert_eq!(got, expected, "{case}");
+        }
+        claims_by_region(&shot, other);
+        claims_through_the_store(other);
+    }
+
+    /// `claim_table`'s rows: `shot` has the id 5 and is of `TARGET`, `other` is
+    /// another window.
+    fn claim_rows(shot: &HeldShot, other: Option<(i64, u32)>) -> [ClaimRow<'_>; 10] {
+        use ShotRefusal::{Gone, NotAccepted, OtherTarget};
+        [
+            ("text only", Some(shot), None, Some(TARGET), true, Ok(false)),
             (
                 "text only, nothing held",
                 None,
@@ -1501,7 +1529,7 @@ mod tests {
             ),
             (
                 "provider takes no image",
-                Some(&shot),
+                Some(shot),
                 Some(5),
                 Some(TARGET),
                 false,
@@ -1518,7 +1546,7 @@ mod tests {
             ("nothing held", None, Some(5), Some(TARGET), true, Err(Gone)),
             (
                 "another id held",
-                Some(&shot),
+                Some(shot),
                 Some(4),
                 Some(TARGET),
                 true,
@@ -1526,7 +1554,7 @@ mod tests {
             ),
             (
                 "another id, another target",
-                Some(&shot),
+                Some(shot),
                 Some(4),
                 other,
                 true,
@@ -1534,7 +1562,7 @@ mod tests {
             ),
             (
                 "no linked target",
-                Some(&shot),
+                Some(shot),
                 Some(5),
                 None,
                 true,
@@ -1542,7 +1570,7 @@ mod tests {
             ),
             (
                 "another target",
-                Some(&shot),
+                Some(shot),
                 Some(5),
                 other,
                 true,
@@ -1550,20 +1578,13 @@ mod tests {
             ),
             (
                 "the shot shown",
-                Some(&shot),
+                Some(shot),
                 Some(5),
                 Some(TARGET),
                 true,
                 Ok(true),
             ),
-        ];
-        for (case, held, requested, target, accepts, expected) in rows {
-            let got = claim_shot(held, requested, target, None, accepts);
-            println!("{case}: {got:?}");
-            assert_eq!(got, expected, "{case}");
-        }
-        claims_by_region(&shot, other);
-        claims_through_the_store(other);
+        ]
     }
 
     /// `claim_table`'s region rows: the region the screenshot was cropped to

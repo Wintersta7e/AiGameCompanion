@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use steamlocate::SteamDir;
+use steamlocate::{Library, SteamDir};
 
 use crate::models::{Game, GameSource};
 
@@ -97,66 +97,7 @@ pub(crate) fn scan_steam_dir(steam_dir: &SteamDir) -> ScanOutcome {
 
         tracing::info!("Scanning library: {}", library.path().display());
 
-        // A manifest that cannot be read (Steam rewriting it, or truncated by
-        // a crash) or has no name yet still belongs to an installed game, so
-        // skipping it makes the scan partial too.
-        for app_result in library.apps() {
-            let app = match app_result {
-                Ok(app) => app,
-                Err(e) => {
-                    tracing::warn!("Failed to read a Steam app manifest: {e}");
-                    complete = false;
-                    continue;
-                }
-            };
-
-            let name = match &app.name {
-                Some(n) if !n.is_empty() => n.clone(),
-                _ => {
-                    tracing::warn!("Steam app {} has no name yet", app.app_id);
-                    complete = false;
-                    continue;
-                }
-            };
-
-            let install_dir = library.resolve_app_dir(&app);
-            // An empty `installdir` resolves to `steamapps/common` itself, under
-            // which every game's exe would match this one.
-            let install_exists = !app.install_dir.trim().is_empty() && install_dir.exists();
-            let app_id = app.app_id;
-
-            let cover_art_path = Some(format!("{STEAM_CDN}/{app_id}/library_600x900_2x.jpg"));
-            let install_path = if install_exists {
-                Some(install_dir.to_string_lossy().into_owned())
-            } else {
-                None
-            };
-
-            let game = Game {
-                id: format!("steam_{app_id}"),
-                name,
-                source: GameSource::Steam,
-                source_id: Some(app_id.to_string()),
-                exe_name: String::new(),
-                exe_path: None,
-                install_dir: install_path,
-                cover_art_path,
-                last_played: None,
-                play_time_minutes: 0,
-                unknown: crate::models::UnknownFields::new(),
-            };
-            // The same manifest in two libraries (a stale copy left after
-            // moving the install, a library listed twice) is one game, the one
-            // whose install dir exists: two games under one id stop the
-            // page's keyed game list from rendering.
-            match games.iter_mut().find(|g| g.id == game.id) {
-                Some(seen) if seen.install_dir.is_none() && game.install_dir.is_some() => {
-                    *seen = game;
-                }
-                Some(_) => {}
-                None => games.push(game),
-            }
-        }
+        complete &= scan_library(&library, &mut games);
     }
 
     tracing::info!(
@@ -165,6 +106,73 @@ pub(crate) fn scan_steam_dir(steam_dir: &SteamDir) -> ScanOutcome {
     );
     games.sort_by_key(|g| g.name.to_lowercase());
     ScanOutcome { games, complete }
+}
+
+/// Add the games installed in `library` to `games`; whether every one of its
+/// manifests was read.
+fn scan_library(library: &Library, games: &mut Vec<Game>) -> bool {
+    let mut complete = true;
+    // A manifest that cannot be read (Steam rewriting it, or truncated by
+    // a crash) or has no name yet still belongs to an installed game, so
+    // skipping it makes the scan partial too.
+    for app_result in library.apps() {
+        let app = match app_result {
+            Ok(app) => app,
+            Err(e) => {
+                tracing::warn!("Failed to read a Steam app manifest: {e}");
+                complete = false;
+                continue;
+            }
+        };
+
+        let name = match &app.name {
+            Some(n) if !n.is_empty() => n.clone(),
+            _ => {
+                tracing::warn!("Steam app {} has no name yet", app.app_id);
+                complete = false;
+                continue;
+            }
+        };
+
+        let install_dir = library.resolve_app_dir(&app);
+        // An empty `installdir` resolves to `steamapps/common` itself, under
+        // which every game's exe would match this one.
+        let install_exists = !app.install_dir.trim().is_empty() && install_dir.exists();
+        let app_id = app.app_id;
+
+        let cover_art_path = Some(format!("{STEAM_CDN}/{app_id}/library_600x900_2x.jpg"));
+        let install_path = if install_exists {
+            Some(install_dir.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
+        let game = Game {
+            id: format!("steam_{app_id}"),
+            name,
+            source: GameSource::Steam,
+            source_id: Some(app_id.to_string()),
+            exe_name: String::new(),
+            exe_path: None,
+            install_dir: install_path,
+            cover_art_path,
+            last_played: None,
+            play_time_minutes: 0,
+            unknown: crate::models::UnknownFields::new(),
+        };
+        // The same manifest in two libraries (a stale copy left after
+        // moving the install, a library listed twice) is one game, the one
+        // whose install dir exists: two games under one id stop the
+        // page's keyed game list from rendering.
+        match games.iter_mut().find(|g| g.id == game.id) {
+            Some(seen) if seen.install_dir.is_none() && game.install_dir.is_some() => {
+                *seen = game;
+            }
+            Some(_) => {}
+            None => games.push(game),
+        }
+    }
+    complete
 }
 
 /// Resolve the main exe for a game on demand (called at launch time).

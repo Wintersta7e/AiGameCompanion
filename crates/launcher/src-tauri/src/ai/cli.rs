@@ -1189,12 +1189,7 @@ where
         skip_until,
         idle,
     } = run;
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    cmd.kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    pipe_and_tie(cmd);
 
     let mut child = cmd
         .spawn()
@@ -1279,7 +1274,30 @@ where
     // reached the user as a completed, empty answer with no error at all.
     let status = child.wait().await;
     drop(child);
-    let failed = |outcome: &str| cli_failed(label, outcome, &stderr_tail, stderr_lines);
+    request_outcome(label, status, emitted, &stderr_tail, stderr_lines)
+}
+
+/// Pipe all three streams of `cmd` and tie its child to this process: dropped
+/// means killed. On Windows it starts suspended, so its job holds it first.
+fn pipe_and_tie(cmd: &mut Command) {
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+}
+
+/// The request's result from how its CLI exited: only a clean exit after some
+/// answer text (`emitted`) is a success.
+fn request_outcome(
+    label: &str,
+    status: std::io::Result<std::process::ExitStatus>,
+    emitted: bool,
+    stderr_tail: &[String],
+    stderr_lines: usize,
+) -> Result<(), String> {
+    let failed = |outcome: &str| cli_failed(label, outcome, stderr_tail, stderr_lines);
     match status {
         Ok(status) if status.success() => {
             if emitted {

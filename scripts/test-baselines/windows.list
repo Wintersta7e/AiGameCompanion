@@ -79,6 +79,7 @@ ai::tests::a_chat_payload_is_the_saved_tail_then_the_question run
 ai::tests::a_closed_overlay_ends_the_stream run
 ai::tests::a_recap_of_one_long_exchange_is_admitted run
 ai::tests::a_request_names_its_own_providers_model run
+ai::tests::a_request_to_a_missing_provider_ends_with_its_error run
 ai::tests::a_screenshot_goes_out_as_padded_base64 run
 ai::tests::an_answer_asked_with_saving_off_is_not_reported_saved run
 ai::tests::answer_errors_stay_out_of_answer_text run

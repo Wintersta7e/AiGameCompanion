@@ -250,81 +250,89 @@ fn read_state(state_path: &Path) -> Loaded {
     };
     // The backups below keep the file's own bytes.
     match parse_state(&contents) {
-        Ok((text, state)) => {
-            // One malformed game, per-game entry or setting is dropped rather
-            // than failing the whole file, so a parse can succeed and still
-            // lose data.
-            let dropped = dropped_entries(text, &state);
-            let settings_read = serde_json::from_str(text)
-                .is_ok_and(|raw| dropped_settings(&raw, &state.settings) == 0);
-            if dropped == 0 {
-                return Loaded {
-                    state,
-                    load_error: None,
-                    settings_read,
-                    notice: None,
-                };
-            }
-            tracing::warn!("{dropped} unreadable entries in {}", state_path.display());
-            let (load_error, notice) = match back_up(state_path, &contents) {
-                Ok(kept) => {
-                    log_kept_state(&kept);
-                    (
-                        None,
-                        Some(format!(
-                            "Part of your game library file could not be read and was left out. \
-                             A copy of the file was kept at {}.",
-                            kept.path.display()
-                        )),
-                    )
-                }
-                Err(e) => (
-                    Some(format!(
-                        "{dropped} entries in {} could not be read, and it could not be backed up: {e}",
-                        state_path.display()
-                    )),
-                    None,
-                ),
-            };
-            Loaded {
-                state,
-                load_error,
-                settings_read,
-                notice,
-            }
+        Ok((text, state)) => keep_readable(state_path, &contents, text, state),
+        Err(parse_error) => start_empty(state_path, &contents, &parse_error),
+    }
+}
+
+/// The run on a state file that parsed as `text` into `state`: writable when
+/// nothing was dropped, else only with the file's `contents` in a backup.
+fn keep_readable(state_path: &Path, contents: &[u8], text: &str, state: LauncherState) -> Loaded {
+    // One malformed game, per-game entry or setting is dropped rather
+    // than failing the whole file, so a parse can succeed and still
+    // lose data.
+    let dropped = dropped_entries(text, &state);
+    let settings_read =
+        serde_json::from_str(text).is_ok_and(|raw| dropped_settings(&raw, &state.settings) == 0);
+    if dropped == 0 {
+        return Loaded {
+            state,
+            load_error: None,
+            settings_read,
+            notice: None,
+        };
+    }
+    tracing::warn!("{dropped} unreadable entries in {}", state_path.display());
+    let (load_error, notice) = match back_up(state_path, contents) {
+        Ok(kept) => {
+            log_kept_state(&kept);
+            (
+                None,
+                Some(format!(
+                    "Part of your game library file could not be read and was left out. \
+                     A copy of the file was kept at {}.",
+                    kept.path.display()
+                )),
+            )
         }
-        Err(parse_error) => {
-            tracing::error!(
-                "Corrupt launcher state at {}: {parse_error}",
+        Err(e) => (
+            Some(format!(
+                "{dropped} entries in {} could not be read, and it could not be backed up: {e}",
                 state_path.display()
-            );
-            let (load_error, notice) = match back_up(state_path, &contents) {
-                Ok(kept) => {
-                    log_kept_state(&kept);
-                    (
-                        None,
-                        Some(format!(
-                            "Your game library file could not be read, so the launcher started \
-                             with an empty library. A copy of the file was kept at {}.",
-                            kept.path.display()
-                        )),
-                    )
-                }
-                Err(e) => (
-                    Some(format!(
-                        "{} is not valid ({parse_error}), and it could not be backed up: {e}",
-                        state_path.display()
-                    )),
-                    None,
-                ),
-            };
-            Loaded {
-                state: LauncherState::default(),
-                load_error,
-                settings_read: false,
-                notice,
-            }
+            )),
+            None,
+        ),
+    };
+    Loaded {
+        state,
+        load_error,
+        settings_read,
+        notice,
+    }
+}
+
+/// The run on a corrupt state file: an empty library, writable only with the
+/// file's `contents` in a backup.
+fn start_empty(state_path: &Path, contents: &[u8], parse_error: &str) -> Loaded {
+    tracing::error!(
+        "Corrupt launcher state at {}: {parse_error}",
+        state_path.display()
+    );
+    let (load_error, notice) = match back_up(state_path, contents) {
+        Ok(kept) => {
+            log_kept_state(&kept);
+            (
+                None,
+                Some(format!(
+                    "Your game library file could not be read, so the launcher started \
+                     with an empty library. A copy of the file was kept at {}.",
+                    kept.path.display()
+                )),
+            )
         }
+        Err(e) => (
+            Some(format!(
+                "{} is not valid ({parse_error}), and it could not be backed up: {e}",
+                state_path.display()
+            )),
+            None,
+        ),
+    };
+    Loaded {
+        state: LauncherState::default(),
+        load_error,
+        settings_read: false,
+        notice,
     }
 }
 
@@ -1263,42 +1271,7 @@ pub(crate) mod tests {
 
     #[test]
     fn game_prefs_load_save_and_backup() {
-        // No record in the file: empty, and the rest loads intact.
-        let path = temp_state_path("prefs_absent");
-        std::fs::write(&path, ONE_GAME).unwrap();
-        let app = AppState::load(path.clone());
-        println!(
-            "no record: {} dropped",
-            dropped_entries(ONE_GAME, &app.launcher.lock())
-        );
-        let st = app.launcher.lock();
-        assert!(st.game_prefs.is_empty());
-        assert_eq!(st.games.len(), 1);
-        assert_eq!(st.games[0].play_time_minutes, 900);
-        assert!(st.settings.scan_on_startup);
-        drop(st);
-        assert_eq!(app.load_error(), None);
-        assert!(!path.with_extension("json.bak").exists());
-        cleanup(&path);
-
-        // One readable entry survives a save and a reload unchanged.
-        let one = r#"{"game_prefs":{"library:x":{}}}"#;
-        let path = temp_state_path("prefs_one");
-        std::fs::write(&path, one).unwrap();
-        let app = AppState::load(path.clone());
-        let loaded = app.launcher.lock().game_prefs.clone();
-        println!(
-            "one entry: {} dropped, loaded {loaded:?}",
-            dropped_entries(one, &app.launcher.lock())
-        );
-        assert_eq!(loaded.keys().collect::<Vec<_>>(), ["library:x"]);
-        assert_eq!(loaded.get("library:x"), Some(&GamePrefs::default()));
-        app.save().unwrap();
-        assert_eq!(
-            AppState::load(path.clone()).launcher.lock().game_prefs,
-            loaded
-        );
-        cleanup(&path);
+        readable_game_prefs_load_and_save();
 
         // An unreadable entry is dropped, after the file is backed up.
         let mixed = r#"{"games":[{"id":"g1","name":"Foo"}],"game_prefs":{"library:x":5,"library:y":{}},"settings":{}}"#;
@@ -1348,6 +1321,46 @@ pub(crate) mod tests {
             scalar
         );
         assert_eq!(app.load_error(), None);
+        cleanup(&path);
+    }
+
+    /// `game_prefs_load_save_and_backup`' files that lose nothing.
+    fn readable_game_prefs_load_and_save() {
+        // No record in the file: empty, and the rest loads intact.
+        let path = temp_state_path("prefs_absent");
+        std::fs::write(&path, ONE_GAME).unwrap();
+        let app = AppState::load(path.clone());
+        println!(
+            "no record: {} dropped",
+            dropped_entries(ONE_GAME, &app.launcher.lock())
+        );
+        let st = app.launcher.lock();
+        assert!(st.game_prefs.is_empty());
+        assert_eq!(st.games.len(), 1);
+        assert_eq!(st.games[0].play_time_minutes, 900);
+        assert!(st.settings.scan_on_startup);
+        drop(st);
+        assert_eq!(app.load_error(), None);
+        assert!(!path.with_extension("json.bak").exists());
+        cleanup(&path);
+
+        // One readable entry survives a save and a reload unchanged.
+        let one = r#"{"game_prefs":{"library:x":{}}}"#;
+        let path = temp_state_path("prefs_one");
+        std::fs::write(&path, one).unwrap();
+        let app = AppState::load(path.clone());
+        let loaded = app.launcher.lock().game_prefs.clone();
+        println!(
+            "one entry: {} dropped, loaded {loaded:?}",
+            dropped_entries(one, &app.launcher.lock())
+        );
+        assert_eq!(loaded.keys().collect::<Vec<_>>(), ["library:x"]);
+        assert_eq!(loaded.get("library:x"), Some(&GamePrefs::default()));
+        app.save().unwrap();
+        assert_eq!(
+            AppState::load(path.clone()).launcher.lock().game_prefs,
+            loaded
+        );
         cleanup(&path);
     }
 
@@ -1443,6 +1456,14 @@ pub(crate) mod tests {
         );
     }
 
+    /// A state file of one game and one setting, with `placement` as its overlay
+    /// position.
+    fn state_with(placement: &str) -> String {
+        format!(
+            r#"{{"games":[{{"id":"g1","name":"Foo"}}],"settings":{{"scan_on_startup":false}},"overlay_placement":{placement}}}"#
+        )
+    }
+
     /// An unreadable overlay position costs only the position: it loads as
     /// none, with the library and settings intact, no backup and no read-only
     /// run. A readable one survives a save unchanged.
@@ -1459,11 +1480,6 @@ pub(crate) mod tests {
         assert_eq!(app.load_error(), None);
         cleanup(&path);
 
-        let state_with = |placement: &str| {
-            format!(
-                r#"{{"games":[{{"id":"g1","name":"Foo"}}],"settings":{{"scan_on_startup":false}},"overlay_placement":{placement}}}"#
-            )
-        };
         for (label, placement, expected) in [
             ("empty", "{}", Some(OverlayPlacement::default())),
             ("string", r#""x""#, None),
@@ -1518,6 +1534,11 @@ pub(crate) mod tests {
             cleanup(&path);
         }
 
+        a_valid_overlay_position_survives_a_save();
+    }
+
+    /// `overlay_position_loads_leniently`'s readable record.
+    fn a_valid_overlay_position_survives_a_save() {
         let valid = r#"{"panel":{"x":1500,"y":20,"w":420,"h":900},"reference":{"x":0,"y":0,"w":1920,"h":1040},"scale":1.25}"#;
         let record = OverlayPlacement {
             panel: Rect {

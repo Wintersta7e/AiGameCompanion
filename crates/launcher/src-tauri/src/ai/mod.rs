@@ -700,8 +700,8 @@ fn request_model(provider: Provider, available: &ProviderAvailability) -> String
 /// messages, stream the provider with the claimed screenshot (if any) through
 /// a coalescing buffer, leave the lane, save the answer, and only then send
 /// the final event -- so an answer shown as finished is already saved.
-async fn run(
-    app: AppHandle,
+async fn run<R: tauri::Runtime>(
+    app: AppHandle<R>,
     provider: Provider,
     head: EventHead,
     kind: RequestKind,
@@ -752,6 +752,15 @@ async fn run(
         .then(|| prepare_shots_dir(&app))
         .flatten();
 
+    let call = ProviderCall {
+        cli_cfg,
+        model,
+        system_prompt,
+        messages,
+        png,
+        shots,
+    };
+
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
     let producer = async move {
@@ -761,37 +770,7 @@ async fn run(
                 "overlay window closed".to_owned()
             })
         };
-        match provider {
-            Provider::Gemini => {
-                let cfg = gemini::load_config()?;
-                gemini::stream(
-                    &messages,
-                    &system_prompt,
-                    png.as_deref().map(encode_png),
-                    &model,
-                    &cfg.api_key,
-                    on_chunk,
-                )
-                .await
-            }
-            Provider::Claude => {
-                let encoded = png.as_deref().map(encode_png);
-                cli::stream_claude(
-                    &cli_cfg,
-                    &model,
-                    &system_prompt,
-                    &messages,
-                    encoded.as_deref(),
-                    shots.as_deref(),
-                    on_chunk,
-                )
-                .await
-            }
-            Provider::Openai => {
-                let (dir, png) = (shots.as_deref(), png.as_deref());
-                cli::stream_codex(&cli_cfg, &system_prompt, &messages, dir, png, on_chunk).await
-            }
-        }
+        ask_provider(provider, call, on_chunk).await
     };
 
     let consumer = forward_chunks(rx, channel.clone(), head);
@@ -812,6 +791,63 @@ async fn run(
     };
     let event = finish_on_pool(&app, head, result.map(|()| None), answer, saved).await;
     crate::util::log_if_err("send the final sage event", channel.send(event));
+}
+
+/// What a chat request hands to its provider.
+struct ProviderCall {
+    cli_cfg: CliConfig,
+    model: String,
+    system_prompt: String,
+    messages: Vec<ChatMessage>,
+    png: Option<Vec<u8>>,
+    /// The folder for a screenshot or prompt file, when one is needed.
+    shots: Option<std::path::PathBuf>,
+}
+
+/// Stream `call`'s answer from `provider`, and from no other, to `on_chunk`.
+async fn ask_provider<F>(provider: Provider, call: ProviderCall, on_chunk: F) -> Result<(), String>
+where
+    F: FnMut(String) -> Result<(), String> + Send,
+{
+    let ProviderCall {
+        cli_cfg,
+        model,
+        system_prompt,
+        messages,
+        png,
+        shots,
+    } = call;
+    match provider {
+        Provider::Gemini => {
+            let cfg = gemini::load_config()?;
+            gemini::stream(
+                &messages,
+                &system_prompt,
+                png.as_deref().map(encode_png),
+                &model,
+                &cfg.api_key,
+                on_chunk,
+            )
+            .await
+        }
+        Provider::Claude => {
+            let encoded = png.as_deref().map(encode_png);
+            cli::stream_claude(
+                &cli_cfg,
+                &model,
+                &system_prompt,
+                &messages,
+                encoded.as_deref(),
+                shots.as_deref(),
+                on_chunk,
+            )
+            .await
+        }
+        Provider::Openai => {
+            let (dir, png) = (shots.as_deref(), png.as_deref());
+            cli::stream_codex(&cli_cfg, &system_prompt, &messages, dir, png, on_chunk).await
+        }
+    }
 }
 
 /// `streamed`, ended with the timed-out error once it has run for `limit`.
@@ -962,12 +998,12 @@ fn encode_png(png: &[u8]) -> String {
 
 /// Where a Codex screenshot is written while its request runs: `shots` in the
 /// app's local (not roaming) data folder. `None` if the folder is unknown.
-pub(crate) fn shots_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+pub(crate) fn shots_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     local_data_dir(app).map(|dir| dir.join(cli::SHOTS_DIR))
 }
 
 /// The app's local (not roaming) data folder, `None` (logged) if unknown.
-pub(crate) fn local_data_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+pub(crate) fn local_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     app.path()
         .app_local_data_dir()
         .map_err(|e| tracing::warn!("Could not resolve the app's local data folder: {e}"))
@@ -976,7 +1012,7 @@ pub(crate) fn local_data_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
 
 /// The screenshot folder, created if needed. `None` ends a Codex request that
 /// carries a screenshot.
-fn prepare_shots_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+fn prepare_shots_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     let dir = shots_dir(app)?;
     match std::fs::create_dir_all(&dir) {
         Ok(()) => Some(dir),
@@ -1637,9 +1673,9 @@ mod tests {
         }
     }
 
-    /// The lines of three made-up requests and of every refusal, each checked
-    /// against its expected text.
-    fn checked_fixed_log_lines() -> Vec<String> {
+    /// The lines of three made-up requests, each checked against its expected
+    /// text.
+    fn checked_request_lines() -> Vec<String> {
         let line = |request_id, provider, screenshot, turns, linked, identity, hints, recap| {
             request_log_line(&RequestLine {
                 request_id,
@@ -1699,6 +1735,12 @@ mod tests {
             assert_eq!(text, expected);
             lines.push(text);
         }
+        lines
+    }
+
+    /// The line of every refusal, each checked against its expected text.
+    fn checked_refusal_lines() -> Vec<String> {
+        let mut lines = Vec::new();
         for (code, expected) in [
             (
                 RefusalCode::NoLinkedGame,
@@ -1733,7 +1775,8 @@ mod tests {
 
     #[test]
     fn request_log_line_names_no_game() {
-        let mut lines = checked_fixed_log_lines();
+        let mut lines = checked_request_lines();
+        lines.extend(checked_refusal_lines());
         // The line an admitted request logs, from the real admission.
         let fixture = Fixture::new("log_line", 1);
         let game = target(true);
@@ -2509,33 +2552,7 @@ mod tests {
                             assert_eq!(refusal.code, RefusalCode::SearchUnavailable, "{case}");
                         } else {
                             let admitted = admitted(outcome, &case);
-                            let line = request_log_line(&admitted.line);
-                            let RequestKind::Chat { effective, png, .. } = admitted.kind;
-                            println!("{case}: {effective:?}, {line}");
-                            if recap {
-                                assert_eq!(
-                                    effective,
-                                    Effective {
-                                        search: false,
-                                        hints: false,
-                                        shot_id: None
-                                    },
-                                    "{case}"
-                                );
-                                assert!(
-                                    line.ends_with("search: no, hints: no, recap: yes"),
-                                    "{case}: {line}"
-                                );
-                            } else {
-                                assert_eq!(effective.hints, hints, "{case}");
-                                assert!(!effective.search, "{case}");
-                                assert_eq!(png.is_some(), with_shot, "{case}");
-                                let requested = if with_shot { "yes" } else { "no" };
-                                assert!(
-                                    line.contains(&format!("screenshot requested: {requested}")),
-                                    "{case}: {line}"
-                                );
-                            }
+                            check_effective(admitted, recap, hints, with_shot, &case);
                         }
                         let held = shots.png(shot).is_some();
                         println!("{case}: still held {held}");
@@ -2543,6 +2560,38 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// What an admitted request of `recap_effective_values` may use: a recap
+    /// nothing, a question what it asked for.
+    fn check_effective(admitted: Admitted, recap: bool, hints: bool, with_shot: bool, case: &str) {
+        let line = request_log_line(&admitted.line);
+        let RequestKind::Chat { effective, png, .. } = admitted.kind;
+        println!("{case}: {effective:?}, {line}");
+        if recap {
+            assert_eq!(
+                effective,
+                Effective {
+                    search: false,
+                    hints: false,
+                    shot_id: None
+                },
+                "{case}"
+            );
+            assert!(
+                line.ends_with("search: no, hints: no, recap: yes"),
+                "{case}: {line}"
+            );
+        } else {
+            assert_eq!(effective.hints, hints, "{case}");
+            assert!(!effective.search, "{case}");
+            assert_eq!(png.is_some(), with_shot, "{case}");
+            let requested = if with_shot { "yes" } else { "no" };
+            assert!(
+                line.contains(&format!("screenshot requested: {requested}")),
+                "{case}: {line}"
+            );
         }
     }
 
@@ -2645,16 +2694,19 @@ mod tests {
         );
     }
 
+    /// One refused request: case, store, live target, request, and the code and
+    /// message it is refused with.
+    type RefusedRow<'a> = (
+        &'a str,
+        &'a Fixture,
+        Option<&'a GameInfo>,
+        ChatArgs,
+        RefusalCode,
+        &'a str,
+    );
+
     #[tokio::test]
     async fn refusals_come_first_and_cancel_nothing() {
-        type Row<'a> = (
-            &'a str,
-            &'a Fixture,
-            Option<&'a GameInfo>,
-            ChatArgs,
-            RefusalCode,
-            &'a str,
-        );
         let empty = Fixture::new("refusals_empty", 0);
         let filled = Fixture::new("refusals_filled", 1);
         let (a, b) = (target(true), other_game());
@@ -2664,7 +2716,7 @@ mod tests {
         let shots = ShotStore::default();
         let search_text = search::search_gate(Provider::Gemini, true, false).unwrap_err();
         let gone = crate::shots::ShotRefusal::Gone.message("Gemini");
-        let rows: [Row<'_>; 6] = [
+        let rows: [RefusedRow<'_>; 6] = [
             (
                 "no target",
                 &empty,
@@ -2720,31 +2772,43 @@ mod tests {
                 CHAT_BUSY,
             ),
         ];
-        for (case, fixture, game, request, code, message) in rows {
-            let files = fixture.listing();
-            let memory = fixture.store.snapshot(&fixture.key, Provider::Gemini);
-            let (admission, spawned) = drive(request, game, &ai, fixture, &shots);
-            println!("{case}:");
-            refusal_event(admission, fixture, code, message);
-            assert_eq!(spawned, 0, "{case}: a refused request was spawned");
-            assert!(
-                running.still_runs().await,
-                "{case}: the running request was dropped"
-            );
-            assert_eq!(
-                ai.chat.lock().as_ref().map(|active| active.request_id),
-                Some(1),
-                "{case}: the lane changed"
-            );
-            assert_eq!(fixture.listing(), files, "{case}: the chats folder changed");
-            assert_eq!(
-                fixture.store.snapshot(&fixture.key, Provider::Gemini),
-                memory,
-                "{case}: the store changed"
-            );
+        for row in rows {
+            refused_beside_a_running_request(row, &ai, &running, &shots).await;
         }
         ai.cancel(1);
         assert!(running.dropped_soon().await);
+    }
+
+    /// `row`'s request is refused while request 1 (`running`) holds the lane:
+    /// it leaves the lane, the chats folder and the store as they were.
+    async fn refused_beside_a_running_request(
+        row: RefusedRow<'_>,
+        ai: &AiState,
+        running: &Pending,
+        shots: &ShotStore,
+    ) {
+        let (case, fixture, game, request, code, message) = row;
+        let files = fixture.listing();
+        let memory = fixture.store.snapshot(&fixture.key, Provider::Gemini);
+        let (admission, spawned) = drive(request, game, ai, fixture, shots);
+        println!("{case}:");
+        refusal_event(admission, fixture, code, message);
+        assert_eq!(spawned, 0, "{case}: a refused request was spawned");
+        assert!(
+            running.still_runs().await,
+            "{case}: the running request was dropped"
+        );
+        assert_eq!(
+            ai.chat.lock().as_ref().map(|active| active.request_id),
+            Some(1),
+            "{case}: the lane changed"
+        );
+        assert_eq!(fixture.listing(), files, "{case}: the chats folder changed");
+        assert_eq!(
+            fixture.store.snapshot(&fixture.key, Provider::Gemini),
+            memory,
+            "{case}: the store changed"
+        );
     }
 
     #[tokio::test]
@@ -2914,6 +2978,68 @@ mod tests {
             files.is_empty(),
             "an answer asked with saving off was written"
         );
+    }
+
+    /// A request whose provider is missing asks no other one: it sends that
+    /// provider's error as its only event, leaves the lane and saves nothing.
+    #[tokio::test]
+    async fn a_request_to_a_missing_provider_ends_with_its_error() {
+        let fixture = Fixture::new("missing_provider", 1);
+        let app = tauri::test::mock_app();
+        app.manage(AppState::load(fixture.dir.join("launcher-state.json")));
+        app.manage(AiState::default());
+        app.manage(ChatStore::new(Some(fixture.dir.clone())));
+        let before = fixture.listing();
+        for (provider, expected) in [
+            (
+                Provider::Claude,
+                "Claude CLI is not available on this system.",
+            ),
+            (
+                Provider::Openai,
+                "Codex CLI is not available on this system.",
+            ),
+        ] {
+            let running = Pending::new();
+            install_in(&app.state::<AiState>().chat, 7, false, || running.spawn()).unwrap();
+            let kind = RequestKind::Chat {
+                target: target(true),
+                key: fixture.key.clone(),
+                clear_generation: 0,
+                tail: Vec::new(),
+                question: "Where next?".to_owned(),
+                png: None,
+                recap: false,
+                effective: Effective {
+                    search: false,
+                    hints: true,
+                    shot_id: None,
+                },
+            };
+            let head = EventHead {
+                request_id: 7,
+                ..HEAD
+            };
+            let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let seen = std::sync::Arc::clone(&events);
+            let channel = Channel::new(move |body| {
+                seen.lock().push(body.deserialize::<serde_json::Value>()?);
+                Ok(())
+            });
+            run(app.handle().clone(), provider, head, kind, channel, true).await;
+
+            let events = events.lock().clone();
+            println!("{provider:?}: {events:?}");
+            assert_eq!(events.len(), 1, "{provider:?}: one final event");
+            assert_eq!(events[0]["kind"], "error", "{provider:?}");
+            assert_eq!(events[0]["message"], expected, "{provider:?}");
+            assert_eq!(events[0]["requestId"], 7, "{provider:?}");
+            assert!(
+                app.state::<AiState>().chat.lock().is_none(),
+                "{provider:?}: the lane is still held"
+            );
+        }
+        assert_eq!(fixture.listing(), before, "a failed request was written");
     }
 
     #[test]
