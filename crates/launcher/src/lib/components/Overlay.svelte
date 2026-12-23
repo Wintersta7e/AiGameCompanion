@@ -974,7 +974,7 @@
       <div class="game-meta">
         {#if game?.exe}
           <span class="game-title">{game.name || game.exe}</span>
-          <span class="game-exe">{game.exe}</span>
+          <span class="game-exe" title={game.exe}>{game.exe}</span>
         {:else if game}
           <span class="game-title dim">This window cannot be identified</span>
           <span class="game-exe">nothing about it is sent</span>
@@ -1594,9 +1594,13 @@
     font-family: var(--font-mono);
     font-size: 10.5px;
     color: var(--color-t-lo);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .linked-pill {
     margin-left: auto;
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     gap: 6px;

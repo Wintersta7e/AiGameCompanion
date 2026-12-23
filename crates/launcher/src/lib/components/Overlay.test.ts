@@ -463,3 +463,11 @@ void test('Overlay: New chat clears the chat on screen, or says why it could not
   await settle();
   assert.doesNotMatch(shown(), /A SAVED ANSWER|the file is in use|LATE TEXT/u);
 });
+
+void test('Overlay: the path of the game on screen can be read in full on hover', async () => {
+  const exe = `C:\\Invented\\${'a-long-folder-name\\'.repeat(8)}game.exe`;
+  await emitEvent('overlay-status', { ...shownGame, exe, linked: true });
+  const path = overlay.target.querySelector<HTMLElement>('.game-exe');
+  assert.equal(path?.textContent, exe);
+  assert.equal(path.title, exe);
+});
