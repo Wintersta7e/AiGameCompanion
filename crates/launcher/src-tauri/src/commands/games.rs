@@ -150,25 +150,34 @@ fn do_launch<R: tauri::Runtime>(
         }
     } else {
         // For non-Steam games, launch via exe_path directly
-        if let Some(exe_path) = &game.exe_path {
-            let path = std::path::Path::new(exe_path);
-            // Validate the exe path exists and has an .exe extension
-            if !path.exists() {
-                return Err(format!("Executable not found: {exe_path}"));
-            }
-            if path.extension().and_then(|e| e.to_str()) != Some("exe") {
-                return Err(format!("Invalid executable: {exe_path}"));
-            }
-            app.opener()
-                .open_path(exe_path, None::<&str>)
-                .map_err(|e| format!("Failed to launch: {e}"))?;
-        } else {
-            return Err(format!("No executable path for game: {}", game.name));
-        }
+        let exe_path = stored_exe(&game)?;
+        app.opener()
+            .open_path(exe_path, None::<&str>)
+            .map_err(|e| format!("Failed to launch: {e}"))?;
     }
 
     after_start(app, &game, token);
     Ok(())
+}
+
+/// The executable a game from outside Steam is launched by, or why it cannot
+/// be: the file must exist and be an `.exe`.
+fn stored_exe(game: &Game) -> Result<&str, String> {
+    let exe_path = game
+        .exe_path
+        .as_deref()
+        .ok_or_else(|| format!("No executable path for game: {}", game.name))?;
+    let path = std::path::Path::new(exe_path);
+    if !path.exists() {
+        return Err(format!("Executable not found: {exe_path}"));
+    }
+    let is_exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return Err(format!("Invalid executable: {exe_path}"));
+    }
+    Ok(exe_path)
 }
 
 /// The game `game` was started as the launch `token`: record the launch, then
@@ -522,7 +531,8 @@ mod event_order_tests {
 mod launch_refusal_tests {
     use tauri::Manager as _;
 
-    use super::launch_game;
+    use super::{launch_game, stored_exe};
+    use crate::models::Game;
     use crate::process_watch::Session;
     use crate::state::AppState;
 
@@ -597,6 +607,33 @@ mod launch_refusal_tests {
                 .iter()
                 .any(|g| g.last_played.is_some());
             assert!(!played, "{id}: a refused launch counted as played");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Windows does not care about the case of a file name, so neither may the
+    /// check that a game's file is a program.
+    #[test]
+    fn an_exe_named_in_capitals_can_be_launched() {
+        let dir = fresh_dir("capitals");
+        for (name, program) in [
+            ("one.exe", true),
+            ("TWO.EXE", true),
+            ("exe", false),
+            ("three.exe.txt", false),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, "").unwrap();
+            let game = Game {
+                exe_path: Some(path.display().to_string()),
+                ..Game::default()
+            };
+            let exe = stored_exe(&game);
+            println!(
+                "{name}: {}",
+                if exe.is_ok() { "a program" } else { "refused" }
+            );
+            assert_eq!(exe.is_ok(), program, "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

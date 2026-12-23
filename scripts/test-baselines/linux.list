@@ -180,6 +180,7 @@ commands::games::failed_save_tests::a_failed_scan_save_reaches_the_page run
 commands::games::found_program_tests::the_program_found_at_launch_is_kept_for_its_game run
 commands::games::launch_refusal_tests::a_refused_launch_can_be_tried_again run
 commands::games::launch_refusal_tests::a_running_game_is_not_launched_again run
+commands::games::launch_refusal_tests::an_exe_named_in_capitals_can_be_launched run
 commands::games::tests::complete_scan_carries_playtime_across run
 commands::games::tests::complete_scan_drops_uninstalled_games run
 commands::games::tests::complete_scan_keeps_other_sources run
