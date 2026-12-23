@@ -1,3 +1,7 @@
+App: a healthy library is scanned at start only when the setting asks for it run
+App: a library that could not be read is shown, never scanned over run
+App: the saved provider shows from the start and follows a choice made elsewhere run
+App: with no answer about the library the stored games load and no scan starts run
 DetailPanel: a game still launching can be launched again from its button run
 GameList: a failed scan says why, and the next good one brings the list back run
 GameList: an empty library offers a scan, and the found games are listed run

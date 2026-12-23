@@ -42,7 +42,9 @@
       stateError = health.read_only;
       stateNotice = health.notice;
     } catch {
-      stateError = null;
+      // No answer: the library may be read-only, so it is only shown.
+      void loadGames();
+      return;
     }
     if (stateError) {
       void loadGames();
