@@ -756,8 +756,10 @@ async fn run(
 
     let producer = async move {
         let on_chunk = move |text: String| {
-            tx.send(text)
-                .map_err(|_| "overlay window closed".to_owned())
+            tx.send(text).map_err(|e| {
+                tracing::debug!("Answer text not delivered: {e}");
+                "overlay window closed".to_owned()
+            })
         };
         match provider {
             Provider::Gemini => {

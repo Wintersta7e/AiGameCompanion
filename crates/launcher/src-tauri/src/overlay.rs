@@ -1043,7 +1043,8 @@ mod imp {
         // `found`, which outlives the call and is not touched by anything
         // else meanwhile. A stale `parent` only makes the call enumerate
         // nothing.
-        let _ = unsafe {
+        // Its return value is documented as unused.
+        let _enumerated = unsafe {
             EnumChildWindows(
                 Some(parent),
                 Some(push_child),
@@ -1080,9 +1081,10 @@ mod imp {
         let minimized = unsafe { IsIconic(handle) }.as_bool();
         // A minimized target is not restored by SetForegroundWindow alone.
         if minimized {
-            // SAFETY: ShowWindow takes the handle by value and reports failure
-            // through its return value; a stale handle is not UB.
-            let _ = unsafe { ShowWindow(handle, SW_RESTORE) };
+            // SAFETY: ShowWindow takes the handle by value; a stale handle is
+            // not UB. It returns whether the window was visible before the
+            // call, which says nothing about success.
+            let _was_visible = unsafe { ShowWindow(handle, SW_RESTORE) };
         }
         // SAFETY: SetForegroundWindow takes the handle by value and reports
         // failure through its return value, logged below.

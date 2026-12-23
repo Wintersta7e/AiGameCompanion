@@ -552,8 +552,6 @@ pub(crate) fn hold_without_delete_sharing(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    #![allow(let_underscore_drop, reason = "test cleanup is best-effort")]
-
     use super::*;
     use crate::models::{Game, GameSource};
     use crate::placement::{MonitorArea, OverlayPlacement, Placed, PlacedFrom, Rect, place};
@@ -570,7 +568,7 @@ pub(crate) mod tests {
 
     impl Drop for FailingSaves {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            drop(std::fs::remove_dir_all(&self.dir));
         }
     }
 
@@ -581,7 +579,7 @@ pub(crate) mod tests {
             "aigc_launcher_failing_saves_{}_{label}",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("launcher-state.json");
         std::fs::write(&path, json).unwrap();
@@ -594,7 +592,7 @@ pub(crate) mod tests {
         app.manage(state);
         let (tx, reported) = std::sync::mpsc::channel();
         app.listen_any(SAVE_FAILED, move |event| {
-            let _ = tx.send(serde_json::from_str::<String>(event.payload()).unwrap_or_default());
+            drop(tx.send(serde_json::from_str::<String>(event.payload()).unwrap_or_default()));
         });
         FailingSaves { app, reported, dir }
     }
@@ -612,12 +610,12 @@ pub(crate) mod tests {
     }
 
     fn cleanup(path: &Path) {
-        let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_dir(path);
-        let _ = std::fs::remove_file(path.with_extension("json.tmp"));
+        drop(std::fs::remove_file(path));
+        drop(std::fs::remove_dir(path));
+        drop(std::fs::remove_file(path.with_extension("json.tmp")));
         for name in backup_names(path) {
-            let _ = std::fs::remove_file(&name);
-            let _ = std::fs::remove_dir(&name);
+            drop(std::fs::remove_file(&name));
+            drop(std::fs::remove_dir(&name));
         }
     }
 
@@ -859,7 +857,7 @@ pub(crate) mod tests {
             "aigc_launcher_state_{}_promotion_dir",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("launcher-state.json");
         let tmp = path.with_extension("json.tmp");
@@ -868,7 +866,7 @@ pub(crate) mod tests {
         if std::fs::File::create(dir.join("probe")).is_ok() {
             println!("skipped: running as root");
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(std::fs::remove_dir_all(&dir));
             return;
         }
 
@@ -878,7 +876,7 @@ pub(crate) mod tests {
             assert_promotion_failure_is_read_only(&app, &tmp, ONE_GAME);
         }));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(std::fs::remove_dir_all(&dir));
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic);
         }
@@ -1022,7 +1020,7 @@ pub(crate) mod tests {
         app.manage(AppState::load(path.clone()));
         let (tx, rx) = std::sync::mpsc::channel();
         app.listen_any(SAVE_FAILED, move |_| {
-            let _ = tx.send(());
+            crate::util::log_if_err("report the event", tx.send(()));
         });
 
         let state = app.state::<AppState>();

@@ -33,6 +33,7 @@ redundant_lifetimes = "warn"
 unit_bindings = "warn"
 ambiguous_negative_literals = "warn"
 unused_crate_dependencies = "warn"
+unnameable_types = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -83,6 +84,31 @@ multiple_unsafe_ops_per_block = "warn"
 indexing_slicing = "warn"
 assertions_on_result_states = "warn"
 wildcard_enum_match_arm = "warn"
+# Errors dropped or replaced without a word.
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
+try_err = "warn"
+error_impl_error = "warn"
+# Shared state behind the wrong or a needlessly cloned pointer.
+clone_on_ref_ptr = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+mutex_atomic = "warn"
+mutex_integer = "warn"
+# Calls that can panic, or do something other than what they read like.
+get_unwrap = "warn"
+missing_asserts_for_indexing = "warn"
+renamed_function_params = "warn"
+same_name_method = "warn"
+pathbuf_init_then_push = "warn"
+non_zero_suggestions = "warn"
+modulo_arithmetic = "warn"
+string_lit_chars_any = "warn"
+default_union_representation = "warn"
+# Debug output, oversized embeds and docs that leak into a normal build.
+use_debug = "warn"
+large_include_file = "warn"
+doc_include_without_cfg = "warn"
 # The tauri/windows dependency trees ship several versions of the same crate
 # (syn, windows-sys, bitflags, ...). Nothing first-party can collapse them.
 multiple_crate_versions = "allow"

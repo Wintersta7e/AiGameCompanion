@@ -1309,7 +1309,7 @@ mod tests {
 
     impl Drop for DropSignal {
         fn drop(&mut self) {
-            let _ = self.0.send(());
+            crate::util::log_if_err("signal the drop", self.0.send(()));
         }
     }
 
@@ -1333,7 +1333,7 @@ mod tests {
             move |app, number| {
                 let _alive = &signal;
                 let epoch = app.state::<ShotStore>().held.lock().epoch;
-                let _ = shown_tx.send((number, epoch));
+                crate::util::log_if_err("report the shot", shown_tx.send((number, epoch)));
                 true
             }
         });

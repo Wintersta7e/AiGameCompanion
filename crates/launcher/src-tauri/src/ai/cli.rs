@@ -4,7 +4,6 @@
 //! chunk to a caller-supplied callback. The child is spawned
 //! with `kill_on_drop` so aborting the owning task terminates the CLI process.
 
-use std::fmt::Write as _;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
@@ -662,6 +661,14 @@ fn validate_model_name(model: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Append `msg` to a prompt as `[role]: content`.
+fn push_turn(prompt: &mut String, msg: &ChatMessage) {
+    prompt.push('[');
+    prompt.push_str(&msg.role);
+    prompt.push_str("]: ");
+    prompt.push_str(&msg.content);
+}
+
 fn build_claude_input(messages: &[ChatMessage], screenshot: Option<&str>) -> String {
     // Collect all messages into a single user turn. Claude stream-json expects
     // one user message; conversation history is concatenated as text context.
@@ -670,7 +677,7 @@ fn build_claude_input(messages: &[ChatMessage], screenshot: Option<&str>) -> Str
         if !combined_text.is_empty() {
             combined_text.push('\n');
         }
-        let _ = write!(combined_text, "[{}]: {}", msg.role, msg.content);
+        push_turn(&mut combined_text, msg);
     }
 
     let mut content_parts = vec![serde_json::json!({
@@ -714,7 +721,8 @@ fn build_codex_input(system_prompt: &str, messages: &[ChatMessage]) -> String {
         text.push_str("\n\n");
     }
     for msg in messages {
-        let _ = writeln!(text, "[{}]: {}", msg.role, msg.content);
+        push_turn(&mut text, msg);
+        text.push('\n');
     }
     text
 }
@@ -2777,12 +2785,12 @@ mod tests {
 
     #[cfg(unix)]
     impl std::io::Write for LogBuf {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0
                 .lock()
-                .map_err(|_| std::io::Error::other("log buffer poisoned"))?
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
+                .map_err(|e| std::io::Error::other(format!("log buffer: {e}")))?
+                .extend_from_slice(buf);
+            Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
