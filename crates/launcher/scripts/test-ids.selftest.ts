@@ -35,13 +35,13 @@ const ok3 = libtest(
 );
 const base3 = 'a::one run\na::two run\nb::three ignored\n';
 
-const tapTest = (indent: string, n: number, name: string, type: string): string[] => [
-  `${indent}# Subtest: ${name.replace(/ # (SKIP|TODO)$/u, '')}`,
-  `${indent}ok ${n} - ${name}`,
-  `${indent}  ---`,
-  `${indent}  duration_ms: 0.1`,
-  `${indent}  type: '${type}'`,
-  `${indent}  ...`,
+const tapTest = (n: number, name: string): string[] => [
+  `# Subtest: ${name.replace(/ # (?:SKIP|TODO)$/u, '')}`,
+  `ok ${n} - ${name}`,
+  '  ---',
+  '  duration_ms: 0.1',
+  "  type: 'test'",
+  '  ...',
 ];
 
 const tapRun = (body: readonly string[], tests: number): string =>
@@ -72,7 +72,7 @@ const planted: readonly Case[] = [
   {
     name: 'one TAP name in two files',
     mode: 'tap',
-    input: tapRun([...tapTest('', 1, 'formats', 'test'), ...tapTest('', 2, 'formats', 'test')], 2),
+    input: tapRun([...tapTest(1, 'formats'), ...tapTest(2, 'formats')], 2),
     baseline: 'formats run\n',
     expect: 1,
     says: 'occur twice: formats',
@@ -121,7 +121,7 @@ const planted: readonly Case[] = [
   {
     name: 'a TAP summary above the ids',
     mode: 'tap',
-    input: tapRun(tapTest('', 1, 'formats', 'test'), 2),
+    input: tapRun(tapTest(1, 'formats'), 2),
     baseline: 'formats run\n',
     expect: 1,
     says: 'the summary counts 2 tests but 1 ids',
@@ -255,14 +255,14 @@ const clean: readonly Case[] = [
   {
     name: 'a skipped TAP test',
     mode: 'tap',
-    input: tapRun(tapTest('', 1, 'later # SKIP', 'test'), 1),
+    input: tapRun(tapTest(1, 'later # SKIP'), 1),
     baseline: 'later skip\n',
     expect: 0,
   },
   {
     name: 'a TAP test to do',
     mode: 'tap',
-    input: tapRun(tapTest('', 1, 'someday # TODO', 'test'), 1),
+    input: tapRun(tapTest(1, 'someday # TODO'), 1),
     baseline: 'someday todo\n',
     expect: 0,
   },
@@ -341,7 +341,8 @@ const runCase = async (c: Case): Promise<string | null> => {
 };
 
 const cases = [...planted, ...clean];
-const failures = (await Promise.all(cases.map(runCase))).filter((line) => line !== null);
+const outcomes = await Promise.all(cases.map((c) => runCase(c)));
+const failures = outcomes.filter((line) => line !== null);
 for (const failure of failures)
   process.stdout.write(`test identity self-test: not as expected: ${failure}\n`);
 const expected = cases.length - failures.length;

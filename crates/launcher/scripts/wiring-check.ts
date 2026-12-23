@@ -362,11 +362,14 @@ const baseName = (file: string): string => path.basename(file);
 const ciWorkflow = (input: WiringInput): Workflow | undefined =>
   input.workflows.find((workflow) => baseName(workflow.file) === 'ci.yml');
 
-const bare = (expression: string): string =>
-  expression
-    .replace(/^\$\{\{\s*(.*?)\s*\}\}$/u, '$1')
-    .replaceAll(/\s+/gu, ' ')
-    .trim();
+// An if: expression without its wrapper and with single spaces. A wrapped
+// expression that spans lines keeps its wrapper, so it equals no wanted text.
+const bare = (expression: string): string => {
+  const wrapped = expression.startsWith('${{') && expression.endsWith('}}');
+  const inner = wrapped ? expression.slice(3, -2).trim() : '';
+  const text = wrapped && /^.*$/u.test(inner) ? inner : expression;
+  return text.replaceAll(/\s+/gu, ' ').trim();
+};
 
 const allJobs = (input: WiringInput): { readonly workflow: Workflow; readonly job: Job }[] =>
   input.workflows.flatMap((workflow) => workflow.jobs.map((job) => ({ workflow, job })));
@@ -382,22 +385,18 @@ const checkCalls = (input: WiringInput): Failure[] =>
       const exact = callLike.filter((step) => callTag(step) !== null);
       const where = `${baseName(workflow.file)} job ${job.id}`;
       if (callLike.length !== 1 || exact.length !== 1) {
-        return [
-          {
-            condition: 'runner call',
-            message: `${where} has ${exact.length} plain runner calls among ${callLike.length} runner steps, not 1`,
-          },
-        ];
+        return {
+          condition: 'runner call',
+          message: `${where} has ${exact.length} plain runner calls among ${callLike.length} runner steps, not 1`,
+        };
       }
       const guarded = exact.filter((step) => step.has('if') || step.has('continue-on-error'));
       return guarded.length === 0
         ? []
-        : [
-            {
-              condition: 'runner call',
-              message: `${where}: the runner call carries if or continue-on-error`,
-            },
-          ];
+        : {
+            condition: 'runner call',
+            message: `${where}: the runner call carries if or continue-on-error`,
+          };
     });
 
 const callersOf = (input: WiringInput): Map<string, string[]> => {
@@ -435,13 +434,12 @@ const checkTags = (
     );
     const blockingCallers = who.filter((job) => !NON_BLOCKING_JOBS.includes(job));
     const wrong = (nonBlocking ? who.length : blockingCallers.length) !== 1;
-    if (wrong) {
-      const kind = nonBlocking ? 'non-blocking' : 'blocking';
-      failures.push({
-        condition: 'tag callers',
-        message: `the ${kind} tag ${tag} has ${who.length} callers (${who.join(', ') || 'none'})`,
-      });
-    }
+    if (!wrong) continue;
+    const kind = nonBlocking ? 'non-blocking' : 'blocking';
+    failures.push({
+      condition: 'tag callers',
+      message: `the ${kind} tag ${tag} has ${who.length} callers (${who.join(', ') || 'none'})`,
+    });
   }
   return failures;
 };
@@ -586,14 +584,14 @@ const checkJobShape = (input: WiringInput): Failure[] =>
     const failures: Failure[] = [];
     if (!job.map.has('timeout-minutes'))
       failures.push({ condition: 'job shape', message: `${where} has no timeout-minutes` });
-    const shell = asText(asMapping(asMapping(job.map.get('defaults')).get('run')).get('shell'));
-    if (shell !== 'bash')
+    const runDefaults = asMapping(asMapping(job.map.get('defaults')).get('run'));
+    if (asText(runDefaults.get('shell')) !== 'bash')
       failures.push({
         condition: 'job shape',
         message: `${where} has no defaults.run.shell: bash`,
       });
     const matcher = job.steps.some((step) => asText(step.get('run')) === MATCHER_STEP);
-    if (job.id !== AGGREGATE_JOB && !matcher)
+    if (!matcher && job.id !== AGGREGATE_JOB)
       failures.push({
         condition: 'job shape',
         message: `${where} has no matcher registration step`,
@@ -664,7 +662,7 @@ const checkCiTriggers = (ci: Workflow | undefined): Failure[] => {
     (value) => asText(value) ?? '',
   );
   const shapeOk =
-    sameSet([...on.keys()], ['push', 'pull_request', 'workflow_dispatch', 'schedule']) &&
+    sameSet(on.keys().toArray(), ['push', 'pull_request', 'workflow_dispatch', 'schedule']) &&
     asMapping(on.get('push')).size === 1 &&
     sameSet(branches, ['main']) &&
     on.get('pull_request') === null &&
@@ -676,7 +674,7 @@ const checkCiTriggers = (ci: Workflow | undefined): Failure[] => {
     });
   const times = crons(ci).map((cron) => cron.split(' ').slice(0, 2).join(' '));
   const minute = times[0]?.split(' ', 1)[0] ?? '0';
-  if (times.length !== 2 || times[0] !== times[1] || minute === '0' || !/^\d+$/u.test(minute)) {
+  if (minute === '0' || times.length !== 2 || times[0] !== times[1] || !/^\d+$/u.test(minute)) {
     failures.push({
       condition: 'triggers',
       message: `ci.yml has ${times.length} schedule lines; two at one hour, minute not 0, are required`,
@@ -825,7 +823,7 @@ const countLine = (
   const parts = [
     `workflow files ${input.workflows.length + input.unrecognised.length}`,
     `jobs ${jobs.length}`,
-    `checkouts ${jobs.flatMap(({ job }) => job.steps).filter(isCheckout).length}`,
+    `checkouts ${jobs.flatMap(({ job }) => job.steps).filter((step) => isCheckout(step)).length}`,
     `runner calls ${jobs.flatMap(({ job }) => job.steps).filter((step) => callTag(step) !== null).length}`,
     `tags in table ${new Set(rows.flatMap((row) => row.tags)).size}`,
     `tags called ${callers.size}`,
@@ -850,7 +848,7 @@ export function checkWiring(input: WiringInput): WiringResult {
     `required job names ${names.met} of ${required.length}`,
   ]);
   const jobs = allJobs(input);
-  const checkouts = jobs.flatMap(({ job }) => job.steps).filter(isCheckout).length;
+  const checkouts = jobs.flatMap(({ job }) => job.steps).filter((step) => isCheckout(step)).length;
   const unrecognised = input.unrecognised.map((reason) => ({
     condition: 'shape',
     message: `an unrecognised shape: ${reason}`,
@@ -907,10 +905,12 @@ const GRAPH_SUBCOMMANDS = new Set([
 
 const cargoCalls = (text: string): { readonly segment: string; readonly sub: string }[] =>
   text.split(/\|\||&&|[|;\n]/u).flatMap((segment) =>
-    [...segment.matchAll(/(?:^|[^\w-])cargo(?:\s+xwin)?\s+([a-z-]+)/gu)]
+    segment
+      .matchAll(/(?:^|[^\w-])cargo(?:\s+xwin)?\s+([a-z-]+)/gu)
       .map((found) => found[1] ?? '')
       .filter((sub) => GRAPH_SUBCOMMANDS.has(sub))
-      .map((sub) => ({ segment, sub })),
+      .map((sub) => ({ segment, sub }))
+      .toArray(),
   );
 
 const checkLocked = (
@@ -976,7 +976,7 @@ const ADDED_SCOPES: ReadonlyMap<string, string> = new Map([
 const wantedPermissions = (workflow: Workflow, job: Job): string => {
   const added = baseName(workflow.file) === 'ci.yml' ? ADDED_SCOPES.get(job.id) : undefined;
   const scopes = [
-    ...(job.steps.some(isCheckout) ? ['contents: read'] : []),
+    ...(job.steps.some((step) => isCheckout(step)) ? ['contents: read'] : []),
     ...(added === undefined ? [] : [added]),
   ];
   return `{${scopes.join(', ')}}`;
@@ -1040,9 +1040,10 @@ const checkTokens = (input: WiringInput): { failures: Failure[]; count: number }
           message: `${where} job ${job.id}: its runner call has no GH_TOKEN: ${JOB_TOKEN}`,
         });
       }
-      for (const step of job.steps.filter(
-        (candidate) => mentions(candidate, 'GH_TOKEN') || mentions(candidate, 'github.token'),
-      )) {
+      const tokenSteps = job.steps.filter(
+        (step) => mentions(step, 'GH_TOKEN') || mentions(step, 'github.token'),
+      );
+      for (const step of tokenSteps) {
         const allowed =
           TOKEN_JOBS.has(job.id) && callTag(step) !== null && !mentions(step.get('run'), 'token');
         if (allowed) count += 1;
@@ -1179,12 +1180,14 @@ const main = async (): Promise<number> => {
   const dir = path.join(root, '.github', 'workflows');
   const workflows: Workflow[] = [];
   const unrecognised: string[] = [];
-  for (const name of readdirSync(dir)
+  const names = readdirSync(dir)
     .filter((file) => /\.ya?ml$/u.test(file))
-    .sort()) {
+    .toSorted((a, b) => (a < b ? -1 : Number(a > b)));
+  for (const name of names) {
     const file = `.github/workflows/${name}`;
+    const text = readFileSync(path.join(root, file), 'utf8');
     try {
-      workflows.push(parseWorkflow(readFileSync(path.join(root, file), 'utf8'), file));
+      workflows.push(parseWorkflow(text, file));
     } catch (error: unknown) {
       if (!(error instanceof UnrecognisedShape)) throw error;
       unrecognised.push(error.message);

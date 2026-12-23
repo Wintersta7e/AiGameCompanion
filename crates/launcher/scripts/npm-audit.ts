@@ -40,7 +40,7 @@ export const parseIgnores = (raw: string): { ignores: Ignore[]; problems: string
   if (!Array.isArray(data)) return { ignores: [], problems: ['ignore file is not a JSON array'] };
   const ignores: Ignore[] = [];
   const seen = new Set<string>();
-  data.forEach((entry: unknown, i: number) => {
+  for (const [i, entry] of (data as unknown[]).entries()) {
     const id = isRecord(entry) ? text(entry['id']) : '';
     const pkg = isRecord(entry) ? text(entry['package']) : '';
     const reason = isRecord(entry) ? text(entry['reason']).trim() : '';
@@ -52,7 +52,7 @@ export const parseIgnores = (raw: string): { ignores: Ignore[]; problems: string
       seen.add(`${id} ${pkg}`);
       ignores.push({ id, package: pkg, reason });
     }
-  });
+  }
   return { ignores, problems };
 };
 
@@ -87,7 +87,15 @@ const advisoriesOf = (
       });
     }
   }
-  return { advisories: [...found.values()], problems };
+  return { advisories: found.values().toArray(), problems };
+};
+
+// The number of dependencies npm resolved, or null when it is not a count
+// above zero.
+const resolvedTotal = (report: Record<string, unknown>): number | null => {
+  const meta = isRecord(report['metadata']) ? report['metadata'] : {};
+  const deps = isRecord(meta['dependencies']) ? meta['dependencies']['total'] : undefined;
+  return typeof deps === 'number' && Number.isSafeInteger(deps) && deps > 0 ? deps : null;
 };
 
 export const check = (auditJson: string, ignoreText: string): { code: number; out: string } => {
@@ -129,12 +137,12 @@ export const check = (auditJson: string, ignoreText: string): { code: number; ou
   for (const entry of ignored.values())
     fail(`stale ignore ${entry.id} ${entry.package}: no current advisory; remove the entry`);
 
-  const meta = isRecord(report['metadata']) ? report['metadata'] : {};
-  const deps = isRecord(meta['dependencies']) ? meta['dependencies']['total'] : undefined;
-  const total = typeof deps === 'number' && Number.isInteger(deps) && deps > 0 ? deps : null;
+  const total = resolvedTotal(report);
   if (total === null) fail('the report resolved no dependencies');
-  lines.push(`npm audit: advisories ${advisories.length}, ignored ${ignoredCount}`);
-  lines.push(`npm audit: dependencies audited: ${total ?? 'none'}`);
+  lines.push(
+    `npm audit: advisories ${advisories.length}, ignored ${ignoredCount}`,
+    `npm audit: dependencies audited: ${total ?? 'none'}`,
+  );
   const failed = lines.some((line) => line.startsWith('npm audit: FAIL '));
   return { code: failed ? 1 : 0, out: `${lines.join('\n')}\n` };
 };

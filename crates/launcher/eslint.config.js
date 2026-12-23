@@ -2,8 +2,22 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import js from '@eslint/js';
 import ts from 'typescript-eslint';
 import svelte from 'eslint-plugin-svelte';
+import unicorn from 'eslint-plugin-unicorn';
+import { configs as regexp } from 'eslint-plugin-regexp';
 import globals from 'globals';
 import svelteConfig from './svelte.config.js';
+
+// The preset leaves six of its rules at `warn`; a finding here is an error or
+// is not reported.
+const regexpAsErrors = {
+  ...regexp['flat/recommended'],
+  rules: Object.fromEntries(
+    Object.entries(regexp['flat/recommended'].rules).map(([rule, level]) => [
+      rule,
+      level === 'warn' ? 'error' : level,
+    ]),
+  ),
+};
 
 export default defineConfig([
   // Build output, deps and the Rust backend.
@@ -133,6 +147,35 @@ export default defineConfig([
       // bound prop read-only (svelte-check then errors where a parent binds).
       '@typescript-eslint/no-useless-default-assignment': 'off',
     },
+  },
+  {
+    files: ['*.js', '*.ts', 'scripts/*.ts'],
+    extends: [unicorn.configs.recommended, regexpAsErrors],
+    rules: {
+      // Rust's Option crosses IPC as null and the DOM returns null, so
+      // undefined would misstate both.
+      'unicorn/no-null': 'off',
+      // Fights the formatter; the core no-nested-ternary replaces it.
+      'unicorn/no-nested-ternary': 'off',
+      'no-nested-ternary': 'error',
+      // Prettier prints the opposite case.
+      'unicorn/number-literal-case': 'off',
+      // Naming and layout only; these catch no defect.
+      'unicorn/name-replacements': 'off',
+      'unicorn/catch-error-name': 'off',
+      'unicorn/switch-case-braces': 'off',
+      'unicorn/numeric-separators-style': 'off',
+      'unicorn/consistent-boolean-name': 'off',
+      'unicorn/single-line-block-comment-style': 'off',
+      'unicorn/no-asterisk-prefix-in-documentation-comments': 'off',
+      complexity: ['error', 15],
+      'max-lines-per-function': ['error', { max: 80, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  {
+    // Programs with a top-level entry.
+    files: ['scripts/*.ts'],
+    rules: { 'unicorn/no-top-level-side-effects': 'off' },
   },
   {
     // Package-root files run in Node, not in the browser.

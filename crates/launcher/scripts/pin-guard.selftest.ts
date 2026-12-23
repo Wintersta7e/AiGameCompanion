@@ -173,7 +173,7 @@ const edit = (file: string, from: string, to: string): Readonly<Record<string, s
   const found = text.split(from).length - 1;
   if (found !== 1)
     throw new Error(`the literal "${from}" occurs ${String(found)} times in ${file}`);
-  return { [file]: text.replace(from, to) };
+  return { [file]: text.replace(from, () => to) };
 };
 
 const WF = '.github/workflows/ci.yml';
@@ -267,7 +267,27 @@ const toolchainCases: readonly Case[] = [
   },
 ];
 
+// Long enough that an expression which tries every split of the spaces would
+// take longer than SLOW_MS. The carriage return is what no split gets past.
+const SPACES = ' '.repeat(500_000);
+const SLOW_MS = 10_000;
+
 const workflowCases: readonly Case[] = [
+  {
+    name: 'a uses: key with a run of spaces and no readable value',
+    files: step(`      - name: Padded\n        uses:${SPACES}x\ry\n`),
+    expect: [],
+  },
+  {
+    name: 'a run of spaces before an action pinned to a tag',
+    files: edit(WF, CHECKOUT, `        uses:${SPACES}actions/checkout@v7\n`),
+    expect: [ACTIONS],
+  },
+  {
+    name: 'a uses: key without a value',
+    files: step('      - name: Empty\n        uses:\n'),
+    expect: [ACTIONS],
+  },
   {
     name: 'a node-version input',
     files: edit(WF, 'node-version-file: .nvmrc', 'node-version: 22'),
@@ -399,6 +419,16 @@ const workflowCases: readonly Case[] = [
 
 const pinFileCases: readonly Case[] = [
   {
+    name: 'a toolchain key with a run of spaces and no readable value',
+    files: edit('rust-toolchain.toml', 'profile = "minimal"', `profile =${SPACES}x\ry`),
+    expect: [SHAPES],
+  },
+  {
+    name: 'spaces around a toolchain value',
+    files: edit('rust-toolchain.toml', 'channel = "1.90.0"', 'channel   =   "1.90.0"  '),
+    expect: [],
+  },
+  {
     name: '@types/node a major ahead of Node',
     files: edit('crates/launcher/package.json', '"^22.1.0"', '"^26.6.2"'),
     expect: [TYPES],
@@ -483,21 +513,24 @@ const pinFileCases: readonly Case[] = [
 
 const runCase = (c: Case): string | null => {
   const files = new Map<string, string>();
-  for (const [file, text] of Object.entries({ ...CLEAN, ...c.files })) {
+  const planted = Object.entries({ ...CLEAN, ...c.files });
+  for (const [file, text] of planted) {
     if (text !== null) files.set(file, text);
   }
+  const started = performance.now();
   const result = checkPins({
     files,
     unreadable: new Map(Object.entries(c.unreadable ?? {})),
     toolSources: c.toolSources ?? TOOL_SOURCES,
     runnerTools: c.runnerTools === undefined ? RUNNER_TOOLS : c.runnerTools,
   });
+  if (performance.now() - started > SLOW_MS) return `${c.name}: took over ${String(SLOW_MS)} ms`;
   const reported = new Set<string>([
     ...result.violations.map((violation) => violation.rule),
     ...result.scans.filter((scan) => scan.scanned === 0).map((scan) => scan.rule),
   ]);
-  const got = [...reported].sort((a, b) => a.localeCompare(b));
-  const want = [...new Set(c.expect)].sort((a, b) => a.localeCompare(b));
+  const got = [...reported].toSorted((a, b) => a.localeCompare(b));
+  const want = [...new Set(c.expect)].toSorted((a, b) => a.localeCompare(b));
   if (got.join('|') === want.join('|')) return null;
   const detail = result.violations.map((v) => `${v.file}:${String(v.line)}: ${v.rule}: ${v.text}`);
   return `${c.name}: reported [${got.join(', ')}], expected [${want.join(', ')}] (${detail.join('; ')})`;
@@ -569,7 +602,7 @@ const dependabotCases: readonly Case[] = [
 ];
 
 const cases = [...toolchainCases, ...workflowCases, ...pinFileCases, ...dependabotCases];
-const failures = cases.map(runCase).filter((line) => line !== null);
+const failures = cases.map((c) => runCase(c)).filter((line) => line !== null);
 for (const failure of failures)
   process.stdout.write(`pin guard self-test: not as expected: ${failure}\n`);
 process.stdout.write(

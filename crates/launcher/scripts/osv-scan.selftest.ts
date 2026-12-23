@@ -30,6 +30,8 @@ interface Case {
 
 const RUST_ID = 'RUSTSEC-2024-0429';
 const RUST_ALIAS = 'GHSA-wrw7-89jp-8q8g';
+// Listed under [bans], so the [advisories] ignore list does not own it.
+const OTHER_TABLE_ID = 'RUSTSEC-2026-0003';
 const NPM_ID = 'GHSA-gcqx-w48m-w2h4';
 
 const root = mkdtempSync(path.join(tmpdir(), 'osv-scan-selftest-'));
@@ -41,6 +43,8 @@ writeFileSync(
     'targets = []',
     '',
     '[advisories]',
+    // A long run of blank lines: the table must be read past it in linear time.
+    '\n'.repeat(500_000),
     'version = 2',
     'ignore = [',
     `    { id = "${RUST_ID}", reason = "planted" },`,
@@ -49,6 +53,11 @@ writeFileSync(
     '[licenses]',
     'allow = ["MIT"]',
     '',
+    '[bans]',
+    'ignore = [',
+    `    { id = "${OTHER_TABLE_ID}", reason = "planted" },`,
+    ']',
+    '',
   ].join('\n'),
 );
 writeFileSync(
@@ -56,16 +65,11 @@ writeFileSync(
   JSON.stringify([{ id: NPM_ID, package: 'merge-package', reason: 'planted' }]),
 );
 
-const BUILT = builtCrates(
-  JSON.stringify(
-    Object.fromEntries(
-      ['clean-crate', 'unsound-crate', 'merge-package', 'certs', 'advised-crate'].map((name) => [
-        `${name} 1.0.0 registry+planted`,
-        { licenses: ['MIT'] },
-      ]),
-    ),
-  ),
+const BUILT_NAMES = ['clean-crate', 'unsound-crate', 'merge-package', 'certs', 'advised-crate'];
+const BUILT_LIST = Object.fromEntries(
+  BUILT_NAMES.map((name) => [`${name} 1.0.0 registry+planted`, { licenses: ['MIT'] }]),
 );
+const BUILT = builtCrates(JSON.stringify(BUILT_LIST));
 const UNBUILT_ID = 'RUSTSEC-2026-0002';
 
 const CARGO = path.join(root, 'Cargo.lock');
@@ -91,6 +95,12 @@ const report = (cargo: readonly Pkg[], npm: readonly Pkg[]): string =>
   });
 
 const cases: readonly Case[] = [
+  {
+    name: 'an id that only another deny.toml table lists',
+    report: report([{ name: 'certs', vulns: [{ id: OTHER_TABLE_ID }] }], []),
+    expect: 1,
+    says: `FAIL Cargo.lock certs 1.0.0 ${OTHER_TABLE_ID}`,
+  },
   {
     name: 'deny.toml id',
     report: report([{ name: 'unsound-crate', vulns: [{ id: RUST_ID }] }], []),
@@ -183,14 +193,20 @@ const cases: readonly Case[] = [
   },
 ];
 
+// Far above what any case needs, far below an expression that backtracks.
+const SLOW_MS = 10_000;
+
 const failures: string[] = [];
 try {
   for (const c of cases) {
+    const started = performance.now();
     const outcome = check(c.report, root, c.built ?? BUILT);
     const problems: string[] = [];
+    if (performance.now() - started > SLOW_MS) problems.push(`took over ${String(SLOW_MS)} ms`);
     if (outcome.code !== c.expect)
       problems.push(`exit ${String(outcome.code)}, expected ${String(c.expect)}`);
-    for (const line of typeof c.says === 'string' ? [c.says] : c.says)
+    const wanted = typeof c.says === 'string' ? [c.says] : c.says;
+    for (const line of wanted)
       if (!outcome.out.includes(line)) problems.push(`no output holding "${line}"`);
     if (problems.length > 0) failures.push(`${c.name}: ${problems.join('; ')}`);
   }

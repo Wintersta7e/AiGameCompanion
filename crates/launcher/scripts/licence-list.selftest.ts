@@ -71,7 +71,36 @@ const BUILT = builtCrates(
   JSON.stringify({ 'built-crate 1.0.0 registry+planted': { licenses: ['MIT'] } }),
 );
 
+// Long enough that an expression which tries every split of the run would take
+// longer than SLOW_MS.
+const RUN_LENGTH = 500_000;
+const SLOW_MS = 10_000;
+
 const cases: readonly Case[] = [
+  {
+    name: 'blank lines and spaces around the licence tables',
+    deny: DENY.replace('[licenses]\n', () => `[licenses]  ${'\n'.repeat(RUN_LENGTH)}`),
+    expect: 0,
+    says: 'licence list: deny 2 config 3 npm-only 1 npm packages 2',
+  },
+  {
+    name: 'spaces after a config licence',
+    config: config(['MIT  ', 'Apache-2.0 WITH LLVM-exception ', 'BSD-2-Clause']),
+    expect: 0,
+    says: 'licence list: deny 2 config 3 npm-only 1 npm packages 2',
+  },
+  {
+    name: 'a run of spaces inside a config licence',
+    config: config([...LICENCES, `MIT${' '.repeat(RUN_LENGTH)}x`]),
+    expect: 1,
+    says: 'FAIL the review config allows MIT ',
+  },
+  {
+    name: 'a blank config licence before one no package uses',
+    config: config([...LICENCES, '  ', '0BSD']),
+    expect: 1,
+    says: 'FAIL the review config allows 0BSD, which',
+  },
   {
     name: 'the config is deny.toml plus the npm-only entries',
     expect: 0,
@@ -163,6 +192,7 @@ const cases: readonly Case[] = [
 
 const failures: string[] = [];
 for (const c of cases) {
+  const started = performance.now();
   const outcome = check(
     c.deny ?? DENY,
     c.config ?? CONFIG,
@@ -171,6 +201,7 @@ for (const c of cases) {
     c.built ?? BUILT,
   );
   const problems: string[] = [];
+  if (performance.now() - started > SLOW_MS) problems.push(`took over ${String(SLOW_MS)} ms`);
   if (outcome.code !== c.expect)
     problems.push(`exit ${String(outcome.code)}, expected ${String(c.expect)}`);
   if (!outcome.out.includes(c.says)) problems.push(`no output holding "${c.says}"`);

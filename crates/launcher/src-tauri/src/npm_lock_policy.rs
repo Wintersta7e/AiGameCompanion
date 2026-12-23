@@ -6,7 +6,7 @@ use serde_json::Value;
 
 /// The licenses an npm package may carry. Kept apart from `deny.toml`'s list:
 /// the npm tree uses BSD-2-Clause, which no Rust crate here does.
-const ALLOWED_LICENSES: [&str; 8] = [
+const ALLOWED_LICENSES: [&str; 10] = [
     "MIT",
     "Apache-2.0",
     "BSD-2-Clause",
@@ -15,6 +15,10 @@ const ALLOWED_LICENSES: [&str; 8] = [
     "MPL-2.0",
     "BlueOak-1.0.0",
     "0BSD",
+    // Browser-support data that a lint plugin reads; never shipped.
+    "CC-BY-4.0",
+    // CSS data that a lint plugin reads; never shipped.
+    "CC0-1.0",
 ];
 
 /// Where every package is fetched from. The trailing slash keeps a look-alike

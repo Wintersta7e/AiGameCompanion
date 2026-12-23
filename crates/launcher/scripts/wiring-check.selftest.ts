@@ -140,10 +140,8 @@ const PR_TEXT = [
   job('pr-text', 'PR title, body and branch name', 'ubuntu-24.04', 'pr-text'),
 ].join('\n');
 
-const PR_TEXT_LIST = CLEAN_LIST.replace(
-  'rows\t7',
-  `${row('pr text', 'pr-text', 'ci-only', 'node scripts/pr.ts')}\nrows\t8`,
-);
+const PR_TEXT_ROW = row('pr text', 'pr-text', 'ci-only', 'node scripts/pr.ts');
+const PR_TEXT_LIST = CLEAN_LIST.replace('rows\t7', () => `${PR_TEXT_ROW}\nrows\t8`);
 
 const TWO_NAMES: readonly RequiredJob[] = [
   { file: 'ci.yml', job: 'aggregate', name: 'Result of the needed CI jobs' },
@@ -156,7 +154,7 @@ const AGGREGATE_ONLY = TWO_NAMES.slice(0, 1);
 const swap = (text: string, from: string, to: string, times = 1): string => {
   const found = text.split(from).length - 1;
   if (found !== times) throw new Error(`the literal "${from}" occurs ${found} times, not ${times}`);
-  return text.replaceAll(from, to);
+  return text.replaceAll(from, () => to);
 };
 
 interface Case {
@@ -449,7 +447,38 @@ const OTHER_WORKFLOW = [
   job('extra', 'Extra', 'ubuntu-24.04', 'extra'),
 ].join('\n');
 
+const SECRETS_JOB = job('secrets', 'Scan rows', 'ubuntu-24.04', 'secrets');
+const IF_WEEKLY = ifLine(WEEKLY);
+const DAILY_CANARY = extraJob('canary-windows', 'rust', `${ifLine(DAILY)}${BETA_ENV}`);
+const UNLISTED_CANARY = extraJob(
+  'canary-linux',
+  'rust-host',
+  `${ifLine("'23 4 * * 0'")}${BETA_ENV}`,
+);
+const SATURDAY_CANARY = extraJob('canary-windows', 'rust', `${ifLine("'23 3 * * 6'")}${BETA_ENV}`);
+const WRAPPED_PRUNE_IF = `    if: \${{ ${PRUNE_IF.trim().slice('if: '.length)} }}\n`;
+const WIDE_PRUNE_PERMS = swap(PRUNE_PERMS, 'contents: read', 'contents: write');
+// A wrapper that never closes, padded so that trying every split of the spaces
+// would run far past SLOW_MS.
+const OPEN_WRAPPER = `    if: \${{${' '.repeat(100_000)}}\n`;
+
 const nonBlockingCases: readonly Case[] = [
+  full(
+    'the cache prune if inside the expression wrapper',
+    fullCi(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      pruneJob(`${WRAPPED_PRUNE_IF}${PRUNE_NEEDS}`),
+    ),
+    [],
+  ),
+  full(
+    'an if of 100000 spaces in a wrapper that never closes',
+    fullCi(undefined, undefined, freshnessJob(OPEN_WRAPPER)),
+    ['job if'],
+  ),
   full('the six non-blocking jobs pass', fullCi(), [], { counts: 'non-blocking jobs 6' }),
   full(
     'the aggregate needing scorecard',
@@ -513,20 +542,14 @@ const nonBlockingCases: readonly Case[] = [
     ['aggregate'],
   ),
   full('freshness without an if', fullCi(undefined, undefined, freshnessJob('')), ['job if']),
-  full(
-    'a canary whose if names the daily cron line',
-    fullCi(undefined, extraJob('canary-windows', 'rust', `${ifLine(DAILY)}${BETA_ENV}`)),
-    ['job if'],
-  ),
-  full(
-    'a canary whose if names a cron absent from on.schedule',
-    fullCi(extraJob('canary-linux', 'rust-host', `${ifLine("'23 4 * * 0'")}${BETA_ENV}`)),
-    ['job if'],
-  ),
+  full('a canary whose if names the daily cron line', fullCi(undefined, DAILY_CANARY), ['job if']),
+  full('a canary whose if names a cron absent from on.schedule', fullCi(UNLISTED_CANARY), [
+    'job if',
+  ]),
   full(
     'the two canaries naming different weekly crons',
     swap(
-      fullCi(undefined, extraJob('canary-windows', 'rust', `${ifLine("'23 3 * * 6'")}${BETA_ENV}`)),
+      fullCi(undefined, SATURDAY_CANARY),
       `    - cron: ${DAILY}\n`,
       "    - cron: '23 3 * * 6'\n",
     ),
@@ -541,7 +564,7 @@ const nonBlockingCases: readonly Case[] = [
   ),
   full(
     'coverage with an if',
-    fullCi(undefined, undefined, undefined, extraJob('coverage', 'coverage', ifLine(WEEKLY))),
+    fullCi(undefined, undefined, undefined, extraJob('coverage', 'coverage', IF_WEEKLY)),
     ['job if'],
   ),
   full(
@@ -616,7 +639,7 @@ const nonBlockingCases: readonly Case[] = [
   ),
   full(
     'a freshness runner call without the job token',
-    fullCi(undefined, undefined, extraJob('freshness', 'freshness', ifLine(WEEKLY))),
+    fullCi(undefined, undefined, extraJob('freshness', 'freshness', IF_WEEKLY)),
     ['permissions'],
   ),
   full(
@@ -631,7 +654,7 @@ const nonBlockingCases: readonly Case[] = [
   ),
   full(
     'the cache prune job with the weekly if',
-    fullCi(undefined, undefined, undefined, undefined, pruneJob(ifLine(WEEKLY))),
+    fullCi(undefined, undefined, undefined, undefined, pruneJob(IF_WEEKLY)),
     ['job if'],
   ),
   full(
@@ -646,22 +669,12 @@ const nonBlockingCases: readonly Case[] = [
   ),
   full(
     'actions: write on a needed job',
-    swap(
-      fullCi(),
-      job('secrets', 'Scan rows', 'ubuntu-24.04', 'secrets'),
-      withWrite(job('secrets', 'Scan rows', 'ubuntu-24.04', 'secrets')),
-    ),
+    swap(fullCi(), job('secrets', 'Scan rows', 'ubuntu-24.04', 'secrets'), withWrite(SECRETS_JOB)),
     ['permissions'],
   ),
   full(
     'the cache prune job with contents: write',
-    fullCi(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      pruneJob(undefined, swap(PRUNE_PERMS, 'contents: read', 'contents: write')),
-    ),
+    fullCi(undefined, undefined, undefined, undefined, pruneJob(undefined, WIDE_PRUNE_PERMS)),
     ['permissions'],
   ),
   full(
@@ -752,6 +765,9 @@ const statusesFor = (workflows: readonly Workflow[]): Promise<number[] | null> =
   return cached;
 };
 
+// Far above what any case needs, far below an expression that backtracks.
+const SLOW_MS = 10_000;
+
 const runCase = async (c: Case): Promise<string | null> => {
   const workflows: Workflow[] = [];
   const unrecognised: string[] = [];
@@ -764,22 +780,27 @@ const runCase = async (c: Case): Promise<string | null> => {
     }
   }
   const tracked = { ...CLEAN_TRACKED, ...c.files, ...c.tracked };
+  const statuses = await statusesFor(workflows);
+  const started = performance.now();
   const result = checkWiring({
     workflows,
     unrecognised,
     listText: c.list ?? CLEAN_LIST,
-    aggregateStatuses: await statusesFor(workflows),
+    aggregateStatuses: statuses,
     requiredNames: c.required ?? AGGREGATE_ONLY,
     buildScript: c.build ?? CLEAN_BUILD,
     trackedFiles: Object.entries(tracked).map(([file, text]) => ({ path: file, text })),
   });
-  const got = [...new Set(result.failures.map((failure) => failure.condition))].sort();
-  const want = [...c.expect].sort();
+  if (performance.now() - started > SLOW_MS) return `${c.name}: took over ${SLOW_MS} ms`;
+  const got = [...new Set(result.failures.map((failure) => failure.condition))].toSorted((a, b) =>
+    a.localeCompare(b),
+  );
+  const want = c.expect.toSorted((a, b) => a.localeCompare(b));
   const countsOk = c.counts === undefined || result.counts.includes(c.counts);
   const messageOk =
     c.message === undefined ||
     result.failures.some((failure) => failure.message.includes(c.message ?? ''));
-  if (got.join('|') === want.join('|') && countsOk && messageOk) return null;
+  if (countsOk && messageOk && got.join('|') === want.join('|')) return null;
   const detail = result.failures.map((failure) => failure.message).join('; ');
   return `${c.name}: reported [${got.join(', ')}], expected [${want.join(', ')}] (${detail}; ${result.counts})`;
 };
@@ -794,7 +815,6 @@ const constantCases = (): (string | null)[] => [
     : 'the non-blocking job list is not the four scheduled or measure-only jobs, the cache prune and the Scorecard report',
 ];
 
-const SECRETS_JOB = job('secrets', 'Scan rows', 'ubuntu-24.04', 'secrets');
 const WORKFLOWS_JOB = job('workflows', 'Workflow rows', 'ubuntu-24.04', 'workflows');
 const secretsJob = (from: string, to: string): Readonly<Record<string, string>> =>
   ci(swap(CLEAN_CI, SECRETS_JOB, swap(SECRETS_JOB, from, to)));
@@ -1053,7 +1073,7 @@ const cases = [
   ...reviewCases,
   ...bannedCases,
 ];
-const results = [...(await Promise.all(cases.map(runCase))), ...constantCases()];
+const results = [...(await Promise.all(cases.map((c) => runCase(c)))), ...constantCases()];
 const failures = results.filter((line) => line !== null);
 for (const failure of failures)
   process.stdout.write(`wiring self-check self-test: not as expected: ${failure}\n`);

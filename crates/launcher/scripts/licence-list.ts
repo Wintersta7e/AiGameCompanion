@@ -16,7 +16,7 @@
 // Exit status: 0 pass, 1 fail, 2 usage.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { listCrates } from './osv-scan.ts';
+import { listCrates, tomlTable } from './osv-scan.ts';
 
 const DENY = 'deny.toml';
 const CONFIG = '.github/dependency-review-config.yml';
@@ -29,11 +29,14 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 // The strings of deny.toml's [licenses] allow array, or null when the table
 // or the array is missing.
 const denyAllowed = (toml: string): string[] | null => {
-  const table = /^\[licenses\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/mu.exec(toml)?.[1];
+  const table = tomlTable(toml, '[licenses]');
   const array = table === undefined ? undefined : /^allow\s*=\s*\[([\s\S]*?)\]/mu.exec(table)?.[1];
   return array === undefined
     ? null
-    : [...array.matchAll(/"([^"]+)"/gu)].map((found) => found[1] ?? '');
+    : array
+        .matchAll(/"([^"]+)"/gu)
+        .map((found) => found[1] ?? '')
+        .toArray();
 };
 
 // The items of the config's top-level block list under `key`, or null when
@@ -43,10 +46,10 @@ const configList = (yaml: string, key: string): string[] | null => {
   const start = lines.findIndex((line) => line.trimEnd() === `${key}:`);
   if (start === -1) return null;
   const items: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    const item = /^ {2}- (.+?)\s*$/u.exec(line)?.[1];
-    if (item === undefined) break;
-    items.push(item);
+  const below = lines.slice(start + 1);
+  for (const line of below) {
+    if (!/^ {2}- ./u.test(line)) break;
+    items.push(line.slice(4).trimEnd());
   }
   return items;
 };
@@ -75,7 +78,7 @@ const npmLicences = (lockJson: string): string | { packages: number; used: Set<s
 
 // The package names in Cargo.lock.
 const cargoNames = (lockToml: string): Set<string> =>
-  new Set([...lockToml.matchAll(/^name = "([^"]+)"$/gmu)].map((found) => found[1] ?? ''));
+  new Set(lockToml.matchAll(/^name = "([^"]+)"$/gmu).map((found) => found[1] ?? ''));
 
 // Each allow-dependencies-licenses entry that is not a lock-only crate.
 const exemptionProblems = (
@@ -90,9 +93,9 @@ const exemptionProblems = (
   const builtNames = new Set([...built].map((key) => key.split(' ', 1)[0] ?? ''));
   return exempted.flatMap((purl) => {
     const name = /^pkg:cargo\/([\w-]+)$/u.exec(purl)?.[1];
-    if (name === undefined) return [`exempted package ${purl} is not a versionless cargo purl`];
-    if (!locked.has(name)) return [`exempted crate ${name} is not in Cargo.lock`];
-    if (builtNames.has(name)) return [`exempted crate ${name} is built`];
+    if (name === undefined) return `exempted package ${purl} is not a versionless cargo purl`;
+    if (!locked.has(name)) return `exempted crate ${name} is not in Cargo.lock`;
+    if (builtNames.has(name)) return `exempted crate ${name} is built`;
     return [];
   });
 };
@@ -119,7 +122,7 @@ export const check = (
     if (!configSet.has(licence))
       failures.push(`the deny.toml licence ${licence} is not in the review config`);
   }
-  const npmOnly = [...configSet].filter((licence) => !denySet.has(licence));
+  const npmOnly = configSet.difference(denySet);
   const used = typeof npm === 'string' ? new Set<string>() : npm.used;
   for (const licence of npmOnly) {
     if (!used.has(licence))
@@ -131,7 +134,7 @@ export const check = (
   failures.push(...exemptionProblems(exempted, cargoLock, built));
   const packages = typeof npm === 'string' ? 0 : npm.packages;
   const lines = [
-    `licence list: deny ${String(denySet.size)} config ${String(configSet.size)} npm-only ${String(npmOnly.length)} npm packages ${String(packages)} exempt ${String(exempted.length)}`,
+    `licence list: deny ${String(denySet.size)} config ${String(configSet.size)} npm-only ${String(npmOnly.size)} npm packages ${String(packages)} exempt ${String(exempted.length)}`,
     ...failures.map((line) => `licence list: FAIL ${line}`),
   ];
   return { code: failures.length > 0 ? 1 : 0, out: `${lines.join('\n')}\n` };

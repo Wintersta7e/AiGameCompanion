@@ -68,6 +68,9 @@ const BODY_LIMIT = 8;
 const DEPENDABOT = '49699333+dependabot[bot]@users.noreply.github.com';
 const GITHUB_WRITER = 'noreply@github.com';
 const NOREPLY_SUFFIX = '@users.noreply.github.com';
+const ROBOT_SIGN = '\u{1F916}';
+// Git's suffix for "the commit this name leads to".
+const PEEL_TO_COMMIT = '^{commit}';
 
 const RULES = [
   'subject length',
@@ -105,6 +108,9 @@ const git = (args: readonly string[], cwd: string): Ran =>
 
 const plural = (n: number, one: string, many: string): string =>
   `${String(n)} ${n === 1 ? one : many}`;
+
+// Code points, not UTF-16 units: the limits count characters.
+const characterCount = (text: string): number => text.match(/./gsu)?.length ?? 0;
 
 const nonBlank = (lines: readonly string[]): string[] => lines.filter((line) => line.trim() !== '');
 
@@ -232,7 +238,10 @@ const allowedEmail = (address: string): boolean => {
 
 // The number of email addresses in the line outside the allowed forms.
 export function privateEmailCount(line: string): number {
-  return [...line.matchAll(EMAIL)].filter((found) => !allowedEmail(found[0])).length;
+  return line
+    .matchAll(EMAIL)
+    .filter((found) => !allowedEmail(found[0]))
+    .toArray().length;
 }
 
 const NEVER_COMMIT: readonly { readonly kind: string; readonly shape: RegExp }[] = [
@@ -263,7 +272,7 @@ const attributionKinds = (line: string): string[] => {
   if (line.includes('Generated with [')) kinds.push('generated-with link');
   if (line.includes('claude.ai/code/') || line.includes('claude.com/claude-code'))
     kinds.push('tool link');
-  if (line.includes('\u{1F916}')) kinds.push('robot sign');
+  if (line.includes(ROBOT_SIGN)) kinds.push('robot sign');
   if (
     key === 'co-authored-by' &&
     (/\b(?:claude|codex)\b/iu.test(value) || /@(?:anthropic|openai)\.com/iu.test(value))
@@ -303,16 +312,9 @@ const short = (sha: string): string => sha.slice(0, 12);
 
 const LOG_FORMAT = `--format=${RS}%H${US}%P${US}%ae${US}%ce${US}%B${US}%(trailers)${US}`;
 
-// One record of the log: seven fields, the last one the NUL-separated
-// name-status entries. Null when it cannot be read.
-const parseRecord = (chunk: string): Commit | null => {
-  const fields = chunk.split(US);
-  if (fields.length !== 7) return null;
-  const [sha = '', parents = '', author = '', committer = '', message = '', trailers = ''] = fields;
-  const rest = fields[6] ?? '';
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(sha) || !rest.startsWith('\0')) return null;
-  const entries = rest.slice(1).replace(/^\n/u, '').split('\0');
-  if (entries.at(-1) === '') entries.pop();
+// The paths a commit adds, copies or renames to, from its NUL-separated
+// name-status entries. Null when they cannot be read.
+const addedPaths = (entries: readonly string[]): string[] | null => {
   const added: string[] = [];
   for (let i = 0; i < entries.length;) {
     const status = entries[i] ?? '';
@@ -323,6 +325,21 @@ const parseRecord = (chunk: string): Commit | null => {
     if (/^[ACR]/u.test(status)) added.push(file);
     i += pair ? 3 : 2;
   }
+  return added;
+};
+
+// One record of the log: seven fields, the last one the NUL-separated
+// name-status entries. Null when it cannot be read.
+const parseRecord = (chunk: string): Commit | null => {
+  const fields = chunk.split(US);
+  if (fields.length !== 7) return null;
+  const [sha = '', parents = '', author = '', committer = '', message = '', trailers = ''] = fields;
+  const rest = fields[6] ?? '';
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(sha) || !rest.startsWith('\0')) return null;
+  const entries = rest.slice(1).replace(/^\n/u, '').split('\0');
+  if (entries.at(-1) === '') entries.pop();
+  const added = addedPaths(entries);
+  if (added === null) return null;
   return {
     sha,
     parents: parents.split(' ').filter((parent) => parent !== ''),
@@ -340,7 +357,7 @@ function readCommits(root: string, from: string, to: string): Commit[] {
   const range = `${from}..${to}`;
   const counted = git(['rev-list', '--count', range], root);
   const expected = Number(counted.stdout.trim());
-  if (counted.status !== 0 || !Number.isInteger(expected))
+  if (counted.status !== 0 || !Number.isSafeInteger(expected))
     throw new CheckFailure(`git rev-list exited ${String(counted.status)} for the range`);
   const ran = git(
     ['log', LOG_FORMAT, '--diff-merges=first-parent', '--name-status', '-M', '-C', '-z', range],
@@ -349,7 +366,7 @@ function readCommits(root: string, from: string, to: string): Commit[] {
   if (ran.status !== 0)
     throw new CheckFailure(`git log exited ${String(ran.status)} for the range`);
   const chunks = ran.stdout.split(RS);
-  const commits = chunks.slice(1).map(parseRecord);
+  const commits = chunks.slice(1).map((chunk) => parseRecord(chunk));
   const readable = commits.filter((commit) => commit !== null);
   if (chunks[0] !== '' || readable.length !== commits.length || readable.length !== expected) {
     throw new CheckFailure(
@@ -387,6 +404,41 @@ const isNoreply = (email: string): boolean => {
   return lower.endsWith(NOREPLY_SUFFIX) || lower === GITHUB_WRITER;
 };
 
+// The rules only the maintainer's own commits owe: the one co-author trailer
+// and noreply addresses.
+const maintainerHits = (
+  commit: Commit,
+  lines: readonly string[],
+  trailerLines: readonly string[],
+): Hit[] => {
+  const location = short(commit.sha);
+  const hits: Hit[] = [];
+  const coAuthors = lines.filter((line) => lineKey(line) === 'co-authored-by').length;
+  const [trailer = ''] = trailerLines;
+  if (
+    trailerLines.length !== 1 ||
+    !/^Co-Authored-By: (?:Rooty|Leafy)$/u.test(trailer.trim()) ||
+    coAuthors > 1
+  ) {
+    hits.push({
+      location,
+      rule: 'co-author trailer',
+      detail: `${plural(trailerLines.length, 'trailer line', 'trailer lines')} and ${plural(coAuthors, 'co-author line', 'co-author lines')}; the only trailer is one Co-Authored-By line naming Rooty or Leafy`,
+    });
+  }
+  const notNoreply = [
+    ...(isNoreply(commit.author) ? [] : ['author email']),
+    ...(isNoreply(commit.committer) ? [] : ['committer email']),
+  ];
+  if (notNoreply.length > 0)
+    hits.push({
+      location,
+      rule: 'noreply identity',
+      detail: `${notNoreply.join(' and ')} ${notNoreply.length > 1 ? 'are' : 'is'} not a noreply address`,
+    });
+  return hits;
+};
+
 // The rules checked on one commit's own text and metadata; paths and identity
 // entries are matched across the whole range afterwards.
 function commitHits(commit: Commit, kind: CommitClass): Hit[] {
@@ -396,44 +448,23 @@ function commitHits(commit: Commit, kind: CommitClass): Hit[] {
   const add = (rule: string, detail: string): void => {
     hits.push({ location: where, rule, detail });
   };
-  // Code points, not UTF-16 units: the limit counts characters.
-  const subject = Array.from(lines[0] ?? '').length;
+  const subject = characterCount(lines[0] ?? '');
   if (subject > SUBJECT_LIMIT)
     add('subject length', `${String(subject)} characters, limit ${String(SUBJECT_LIMIT)}`);
   const trailerLines = nonBlank(commit.trailers.split('\n'));
   const body = nonBlank(lines.slice(1)).length - trailerLines.length;
   if (body > BODY_LIMIT) add('body length', `${String(body)} lines, limit ${String(BODY_LIMIT)}`);
-  const attribution = unique(lines.flatMap(attributionKinds));
+  const attribution = unique(lines.flatMap((line) => attributionKinds(line)));
   if (attribution.length > 0) add('AI attribution', attribution.join(', '));
-  const planning = unique(lines.flatMap(planningIdKinds));
+  const planning = unique(lines.flatMap((line) => planningIdKinds(line)));
   if (planning.length > 0) add('planning id', planning.join(', '));
   const emails = withoutTrailers(commit).reduce((sum, line) => sum + privateEmailCount(line), 0);
   if (emails > 0) add('private email', plural(emails, 'address', 'addresses'));
-  const never = unique(commit.added.map(neverCommitKind).filter((item) => item !== null));
+  const never = unique(
+    commit.added.map((file) => neverCommitKind(file)).filter((item) => item !== null),
+  );
   if (never.length > 0) add('never-commit file', never.join(', '));
-  if (kind !== 'maintainer') return hits;
-  const coAuthors = lines.filter((line) => lineKey(line) === 'co-authored-by').length;
-  const [trailer = ''] = trailerLines;
-  if (
-    trailerLines.length !== 1 ||
-    !/^Co-Authored-By: (?:Rooty|Leafy)$/u.test(trailer.trim()) ||
-    coAuthors > 1
-  ) {
-    add(
-      'co-author trailer',
-      `${plural(trailerLines.length, 'trailer line', 'trailer lines')} and ${plural(coAuthors, 'co-author line', 'co-author lines')}; the only trailer is one Co-Authored-By line naming Rooty or Leafy`,
-    );
-  }
-  const notNoreply = [
-    ...(isNoreply(commit.author) ? [] : ['author email']),
-    ...(isNoreply(commit.committer) ? [] : ['committer email']),
-  ];
-  if (notNoreply.length > 0)
-    add(
-      'noreply identity',
-      `${notNoreply.join(' and ')} ${notNoreply.length > 1 ? 'are' : 'is'} not a noreply address`,
-    );
-  return hits;
+  return kind === 'maintainer' ? [...hits, ...maintainerHits(commit, lines, trailerLines)] : hits;
 }
 
 interface Range {
@@ -492,7 +523,7 @@ const eventString = (event: unknown, dotted: string, nullIsEmpty: boolean): stri
 const requireCommit = (root: string, field: string, sha: string): void => {
   if (
     !/^[0-9a-f]{40,64}$/u.test(sha) ||
-    git(['cat-file', '-e', `${sha}^{commit}`], root).status !== 0
+    git(['cat-file', '-e', `${sha}${PEEL_TO_COMMIT}`], root).status !== 0
   )
     throw new CheckFailure(
       `the range is unavailable: ${field} ${short(sha)} is not a commit in this clone`,
@@ -501,26 +532,26 @@ const requireCommit = (root: string, field: string, sha: string): void => {
 
 function ciRange(root: string): Range {
   const name = process.env['GITHUB_EVENT_NAME'] ?? '';
-  const event = readEvent();
   if (name !== 'pull_request' && name !== 'push')
     throw new CheckFailure(
       `commit messages are checked on pull_request and push events, not ${name === '' ? 'an unnamed event' : name}`,
     );
+  const event = readEvent();
   const fromField = name === 'push' ? '.before' : '.pull_request.base.sha';
   const toField = name === 'push' ? '.after' : '.pull_request.head.sha';
   const from = eventField(event, fromField);
-  const to = eventField(event, toField);
-  const owner = eventField(event, '.repository.owner.login');
   if (/^0+$/u.test(from))
     throw new CheckFailure(
       `the range is unavailable: ${fromField} is all zeros (a new branch or a history rewrite)`,
     );
+  const to = eventField(event, toField);
   requireCommit(root, fromField, from);
   requireCommit(root, toField, to);
   if (name === 'push' && git(['merge-base', '--is-ancestor', from, to], root).status !== 0)
     throw new CheckFailure(
       `the range is unavailable: ${fromField} ${short(from)} is not an ancestor of ${toField} ${short(to)}`,
     );
+  const owner = eventField(event, '.repository.owner.login');
   return { from, to, source: `${name} event`, owner, branch: null, notes: [] };
 }
 
@@ -569,8 +600,10 @@ function rangeHits(
       texts.push({ location: where, text: line });
       records.push({ location: where, text: line });
     }
-    records.push({ location: `${where} author email`, text: commit.author });
-    records.push({ location: `${where} committer email`, text: commit.committer });
+    records.push(
+      { location: `${where} author email`, text: commit.author },
+      { location: `${where} committer email`, text: commit.committer },
+    );
   }
   if (branch !== null) {
     texts.push({ location: 'branch', text: branch });
@@ -643,7 +676,7 @@ function checkCommits(write: (line: string) => void): number {
   const order = new Map(commits.map((commit, i) => [short(commit.sha), i]));
   const position = (hit: Hit): number =>
     order.get(hit.location.split(' ', 1)[0] ?? '') ?? commits.length;
-  const hits = [...own, ...matched.hits, ...branchHits(range.branch)].sort((a, b) => {
+  const hits = [...own, ...matched.hits, ...branchHits(range.branch)].toSorted((a, b) => {
     const byPosition = position(a) - position(b);
     return byPosition === 0 ? RULES.indexOf(a.rule) - RULES.indexOf(b.rule) : byPosition;
   });
@@ -715,48 +748,50 @@ function checkPrText(write: (line: string) => void): number {
   }));
   const seen = new Set<string>();
   const order = new Map(items.map((item, i) => [item.location, i]));
-  const hits = [...items.flatMap(prLineHits), ...paths]
+  const hits = [...items.flatMap((item) => prLineHits(item)), ...paths]
     .filter((hit) => {
       const key = `${hit.location}\t${hit.rule}\t${hit.detail}`;
       const fresh = !seen.has(key);
       seen.add(key);
       return fresh;
     })
-    .sort((a, b) => {
+    .toSorted((a, b) => {
       const byLocation = (order.get(a.location) ?? 0) - (order.get(b.location) ?? 0);
       return byLocation === 0 ? PR_RULES.indexOf(a.rule) - PR_RULES.indexOf(b.rule) : byLocation;
     });
   const counted = (hit: Hit): boolean => !(exempt && hit.location.startsWith('pr-body:'));
-  const notCounted = hits.filter((hit) => !counted(hit)).length;
+  const countedHits = hits.filter((hit) => counted(hit));
+  const notCounted = hits.length - countedHits.length;
   const exemption = exempt ? `yes, ${plural(notCounted, 'hit', 'hits')} not counted` : 'no';
   write(
-    `pr text: fields read 3 (title ${plural(Array.from(title).length, 'character', 'characters')}, body ${plural(bodyLines.length, 'line', 'lines')}, branch); dependabot body exemption: ${exemption}`,
+    `pr text: fields read 3 (title ${plural(characterCount(title), 'character', 'characters')}, body ${plural(bodyLines.length, 'line', 'lines')}, branch); dependabot body exemption: ${exemption}`,
   );
   for (const hit of hits) write(counted(hit) ? hitLine(hit) : `${hitLine(hit)} (not counted)`);
-  write(totalsLine(PR_RULES, hits.filter(counted)));
+  write(totalsLine(PR_RULES, countedHits));
   if (title === '') {
     write('pr text: FAIL the title read from the event file is empty');
     return 1;
   }
-  return hits.some(counted) ? 1 : 0;
+  return countedHits.length > 0 ? 1 : 0;
 }
 
 const USAGE = 'usage: commit-check.ts commits | pr-text';
 
+const writeLine = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+
 const main = (args: readonly string[]): number => {
-  const write = (line: string): void => {
-    process.stdout.write(`${line}\n`);
-  };
   const [mode = ''] = args;
   if (args.length !== 1 || (mode !== 'commits' && mode !== 'pr-text')) {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
   try {
-    return mode === 'commits' ? checkCommits(write) : checkPrText(write);
+    return mode === 'commits' ? checkCommits(writeLine) : checkPrText(writeLine);
   } catch (error: unknown) {
     if (!(error instanceof CheckFailure)) throw error;
-    write(`${mode === 'commits' ? 'commit messages' : 'pr text'}: FAIL ${error.message}`);
+    writeLine(`${mode === 'commits' ? 'commit messages' : 'pr text'}: FAIL ${error.message}`);
     return 1;
   }
 };
