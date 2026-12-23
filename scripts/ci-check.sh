@@ -1850,11 +1850,11 @@ runner_self_test() {
 # node_modules, which runs the installed copy or fails, never a fetched one.
 
 declare_table() {
-	# The most lines the Windows tests may leave uncovered: 2449 measured
+	# The most lines the Windows tests may leave uncovered: 1888 measured
 	# 2026-12-23, rounded up to the next 50. A count, not a share: the inline
 	# test modules count as covered source, so any added test lifts a share.
 	# Code no test can reach raises it by an edit here.
-	local uncovered_lines=2450
+	local uncovered_lines=1900
 	row name='runner self-test' tags=workflows category=both target=any tools=jq,git \
 		count='^runner self-test: ' zero='cases ([0-9]+)' \
 		cmd='source scripts/ci-check.sh && runner_self_test'
