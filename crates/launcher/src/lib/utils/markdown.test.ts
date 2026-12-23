@@ -125,6 +125,7 @@ void test('toNodes: lists keep their order, start and task boxes', () => {
   assert.equal(numbered.start, 1);
   assert.deepEqual(kinds(numbered.items), ['item', 'item']);
   assert.equal(list('3. x').start, 3);
+  assert.equal(list('- x').ordered, false);
   assert.equal(textOf(list('- [ ] t').items[0]?.children ?? []), '[ ] t');
   assert.equal(textOf(list('- [x] u').items[0]?.children ?? []), '[x] u');
 });
@@ -142,6 +143,11 @@ void test('toNodes: raw HTML and images stay literal text', () => {
   assert.deepEqual(paraChildren(image), [{ kind: 'text', text: image }]);
 });
 
+void test('toNodes: a newline in a paragraph is a line break, an escaped mark is text', () => {
+  assert.deepEqual(kinds(paraChildren('x\ny')), ['text', 'br', 'text']);
+  assert.deepEqual(paraChildren('\\*'), [{ kind: 'text', text: '*' }]);
+});
+
 void test('toNodes: an inline br tag is a line break', () => {
   assert.deepEqual(kinds(paraChildren('x<br>y')), ['text', 'br', 'text']);
   assert.deepEqual(kinds(paraChildren('x<BR />y')), ['text', 'br', 'text']);
@@ -149,6 +155,7 @@ void test('toNodes: an inline br tag is a line break', () => {
 
 void test('toNodes: entities decode once, code spans not at all', () => {
   assert.equal(textOf(paraChildren('Tom &amp; Jerry')), 'Tom & Jerry');
+  assert.equal(textOf(paraChildren('1 &lt; 2 &gt; 0')), '1 < 2 > 0');
   assert.equal(textOf(paraChildren('&copy;')), '&copy;');
   assert.equal(textOf(paraChildren('&amp;lt;')), '&lt;');
   assert.equal(decodeEntities('&amp;lt; &quot;&#39;&nbsp;'), '&lt; "\' ');

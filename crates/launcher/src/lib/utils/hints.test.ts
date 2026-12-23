@@ -52,6 +52,16 @@ const CASES: [string, ChipMsg[], boolean, boolean, boolean, boolean][] = [
     true,
     false,
   ],
+  [
+    'a complete answer still marked as streaming',
+    [question, { ...answer, streaming: true }],
+    true,
+    false,
+    true,
+    false,
+  ],
+  ['an answer with no question', [answer], true, false, true, false],
+  ['an answer after another answer', [answer, answer], true, false, true, false],
   ['no messages', [], true, false, true, false],
 ];
 

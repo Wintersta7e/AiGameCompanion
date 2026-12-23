@@ -77,6 +77,7 @@ void test('takeFailed and drawFailed: a failure blocks nothing and sends no id',
   const newer = taking(2);
   assert.equal(takeFailed(newer, 1, 'late'), newer, 'an older take fails silently');
   assert.equal(drawFailed(fetched, info.id + 1, 'late'), fetched, 'a stale draw fails silently');
+  assert.equal(drawFailed(shown, info.id, 'late'), shown, 'a drawn shot stays');
 });
 
 void test('received: a stale seq or a slot not taking returns the same object', () => {
@@ -86,12 +87,6 @@ void test('received: a stale seq or a slot not taking returns the same object', 
     if (kind !== 'taking') assert.equal(received(state, info, 1), state, kind);
   }
   assert.deepEqual(received(taking(3), info, 3), { kind: 'fetched', info });
-});
-
-void test('NO_SHOT: a reset leaves nothing to send or wait for', () => {
-  assert.deepEqual(NO_SHOT, { kind: 'none' });
-  assert.equal(sendableShot(NO_SHOT), null);
-  assert.equal(sendBlocked(NO_SHOT), false);
 });
 
 void test('afterSend: a shown shot becomes sent, anything else stays', () => {

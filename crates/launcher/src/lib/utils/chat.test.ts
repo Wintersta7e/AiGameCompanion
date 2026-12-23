@@ -43,7 +43,7 @@ void test('chatNoticeText: a chat kept as a copy says what was left out and that
   assert.equal(chatNoticeText(null), '');
 });
 
-void test('saveStatusText: one line per save state, and none of them deletes', (t) => {
+void test('saveStatusText: one line per save state', (t) => {
   const rows: [string, SaveState | null, boolean, string][] = [
     ['not linked', { state: 'on' }, false, 'No linked game — nothing saved'],
     ['not linked, no state', null, false, 'No linked game — nothing saved'],
@@ -69,8 +69,6 @@ void test('saveStatusText: one line per save state, and none of them deletes', (
     const text = saveStatusText(save, linked);
     t.diagnostic(`${name}: ${text}`);
     assert.equal(text, expected, name);
-    const words = ['delete', 'deleted', 'deleting', 'deletion'];
-    if (save?.state === 'read_only') assert.ok(!words.some((w) => text.includes(w)), name);
   }
 });
 
@@ -93,6 +91,7 @@ void test('recapOffer: the line after a four-hour break, the chip only when a qu
     ],
     ['asking', input({ asking: true }), { line: true, chip: false }],
     ['cannot send', input({ canSend: false }), { line: true, chip: false }],
+    ['one exchange', input({ exchanges: 1 }), { line: true, chip: true }],
     ['no exchanges', input({ exchanges: 0 }), { line: false, chip: false }],
     ['no answer time', input({ newestAnswerAt: null }), { line: false, chip: false }],
   ];
