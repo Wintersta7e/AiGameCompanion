@@ -1,255 +1,244 @@
-<div align="center">
-
 # AI Game Companion
 
-**Ask an AI while you play -- without alt-tabbing.**
+[![CI](https://github.com/Wintersta7e/AiGameCompanion/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Wintersta7e/AiGameCompanion/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Wintersta7e/AiGameCompanion)](https://github.com/Wintersta7e/AiGameCompanion/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Wintersta7e/AiGameCompanion/total)](https://github.com/Wintersta7e/AiGameCompanion/releases)
+[![Last commit](https://img.shields.io/github/last-commit/Wintersta7e/AiGameCompanion/main)](https://github.com/Wintersta7e/AiGameCompanion/commits/main)
+[![License](https://img.shields.io/github/license/Wintersta7e/AiGameCompanion)](LICENSE)
 
-A transparent, always-on-top companion window that composites over your game and
-lets you ask Google Gemini, Claude, or OpenAI questions in-game. Bring your own
-provider, attach a screenshot for context, or translate on-screen text -- all
-without ever leaving the game, and **without injecting anything into it**.
+AI Game Companion is a Windows app that shows a chat panel on top of your game.
+You can ask an AI about what is on the screen, or have foreign text translated,
+without switching to another window.
 
-[![Rust](https://img.shields.io/badge/rust-2021-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x86__64-0078D4?logo=windows&logoColor=white)](#)
-[![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
-[![Gemini](https://img.shields.io/badge/Google_Gemini-free_tier-4285F4?logo=googlegemini&logoColor=white)](https://aistudio.google.com)
-[![Claude](https://img.shields.io/badge/Claude-subscription-D97757?logo=anthropic&logoColor=white)](https://claude.ai/code)
-[![OpenAI](https://img.shields.io/badge/OpenAI-subscription-412991?logo=openai&logoColor=white)](https://openai.com/codex/)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Status](https://img.shields.io/badge/status-personal%20%C2%B7%20actively%20developed-brightgreen)](#status)
+You need your own access to an AI: a Google Gemini key, or the Claude or Codex
+command line tool. In the app, the assistant is called **Sage**.
 
-<br />
+![The Sage panel open over a game, answering a question about a locked gate](screenshots/overlay.png)
 
-<img src="screenshots/launcher.png" alt="The Sage launcher, with an AI companion bound to a game" width="900" />
+_All pictures on this page show the app's real windows with demo content. The
+games and the answers are made up._
 
-</div>
+**Contents:** [Install](#install) | [Use](#use) | [AI providers](#ai-providers) |
+[How it works](#how-it-works) | [Privacy](#privacy) | [Limits](#limits) |
+[Troubleshooting](#troubleshooting) | [Build from source](#build-from-source)
 
----
+## Install
 
-## Why
+You need 64-bit Windows and a game that runs in borderless or windowed mode.
 
-I built this for myself -- a way to ask an AI for a hint, a build, or a
-translation while playing, without alt-tabbing to a browser and losing the
-moment. Responses come from **Sage**, an in-game advisor drawn in a panel over
-the running game.
+1. Download the `win64.zip` file from the
+   [latest release](https://github.com/Wintersta7e/AiGameCompanion/releases/latest)
+   and unpack it into a folder of your choice. There is no installer.
+2. Start `launcher.exe`. The program is not code-signed, so Windows may show a
+   warning the first time. You can compare the zip with `SHA256SUMS` from the
+   same release.
+3. Set up at least one [AI provider](#ai-providers) under **Settings > Providers**.
 
-Earlier versions injected a DLL and hooked the game's renderer. That was fragile
-and looked like the thing anti-cheats flag, so it was **dropped entirely**. Sage
-now runs as its **own transparent window** that Windows composites over the game
--- it never injects, never hooks a graphics API, and **cannot crash the game**.
+## Use
 
-It's deliberately **bring-your-own-AI**: Gemini talks to its own free API, while
-Claude and OpenAI run through your _existing_ CLI subscriptions -- no middleman
-service, no shared keys. There's no telemetry, no analytics, and no account.
+1. Start your game, from the launcher or in any other way.
+2. Press **Ctrl+Shift+G**. The panel opens at the right edge of the game. If you
+   move or resize it, it opens there next time.
+3. Type a question and press Enter.
+4. Press **Ctrl+Shift+G** again to hide the panel and return to the game.
 
-It's a personal tool, not a product -- open source under MIT. No adoption goal
-and no support guarantees, but issues and PRs are read.
+| Keys             | What happens                                                                     |
+| ---------------- | -------------------------------------------------------------------------------- |
+| **Ctrl+Shift+G** | Shows or hides the panel.                                                        |
+| **Ctrl+Shift+A** | Takes a screenshot and fills in "What should I do next here?". Enter sends both. |
+| **Ctrl+Shift+T** | Takes a screenshot and opens the **Translate** tab. Enter sends it.              |
 
-## Status
+While the panel is open, it receives your key presses. The game does not.
 
-Actively developed personal tool, shipped as tagged Windows releases. It targets
-**borderless / fullscreen-optimized** games (effectively all modern single-player
-titles); genuine legacy exclusive-fullscreen games are out of scope. Treat it as
-a working tool you can build and run, not a polished consumer app.
+### Screenshots and translation
 
-**Implemented:**
+The image button next to the text field takes a screenshot of the game. You
+always see the screenshot first, and can retake or remove it. It is sent only
+when you press Enter or click **Send** or **Translate**.
 
-- External transparent overlay window -- topmost, takes focus on demand; toggled
-  with **Ctrl+Shift+G**. No injection, any graphics API.
-- The panel opens on the game's monitor, along the right edge of the game, and
-  remembers where you drag or resize it.
-- Multi-provider AI -- Gemini (direct API), Claude & OpenAI (through your own
-  `claude` / `codex` CLIs), switchable from an in-panel dropdown that shows only
-  available providers and persists your choice.
-- Streaming "Sage" replies over a Tauri channel, multi-turn chat, Stop / New chat;
-  each game's chat is saved on this PC, with a "Where was I?" recap after a break.
-- Screenshot vision for all three providers via **Windows.Graphics.Capture** --
-  capture the game frame with no injection.
-- Translate (**Ctrl+Shift+T**) and quick-ask (**Ctrl+Shift+A**) hotkeys that take a
-  screenshot of the linked game and show it in the panel; nothing is sent until
-  you press Enter or click.
-- Desktop launcher (Tauri 2 + Svelte 5) -- Steam library discovery, cover art,
-  one-click launch, tray, launch-on-startup, and play-time via an external process
-  watcher.
-- In-app Settings: your Gemini key is stored in the **Windows Credential Manager**
-  (not plaintext), plus CLI detection, a persisted default provider, and launcher
-  toggles.
+|                        Check the screenshot, then ask                         |                     Translate text into English                      |
+| :---------------------------------------------------------------------------: | :------------------------------------------------------------------: |
+| ![A screenshot shown in the panel before it is sent](screenshots/preview.png) | ![A translated sign in the Translate tab](screenshots/translate.png) |
 
-**Not done yet / out of scope:**
+### Hints first
 
-- Rebindable hotkeys -- the chords are fixed this build (Settings shows them).
-- Offline / local-model translation -- translation currently runs through Gemini.
-- Genuine legacy exclusive-fullscreen games -- an external window can't composite
-  over those; borderless / FSO windowed is covered.
-- Competitive / kernel-anti-cheat titles are a non-goal.
+If you ask how to get further in a game, Sage first gives a small hint. Use
+**Another hint** or **Full answer** to get more. Questions about facts, such as
+controls or item effects, are answered directly. The light bulb button turns
+hints on or off.
 
-## Features
+### Linking a window
 
-### The overlay
+The panel works only with a window that is linked:
 
-- A transparent, frameless, always-on-top panel Windows composites over the game
-  -- no DLL, no swapchain hook, works regardless of graphics API.
-- **Ctrl+Shift+G** toggles it; while interactive it takes keyboard focus so your
-  typing doesn't reach the game, then hands focus back on hide.
-- **Hints first** is on by default and switched from the panel: questions about
-  progress get a nudge first, with **Another hint** and **Full answer** to go
-  further. Answers are formatted (lists, bold, code, tables) and have a
-  **Copy** button.
+- Games in your library are linked automatically.
+- For any other window, click **Link** in the panel. The link lasts for this
+  session.
 
-<p align="center">
-  <img src="screenshots/overlay.png" alt="The Sage overlay linked to a game, ready to answer questions about the screen" width="330" />
-</p>
+### The launcher
 
-### Multi-provider AI
+![The launcher with a list of games and the selected game's page](screenshots/launcher.png)
 
-Sage can talk through **Gemini**, **Claude**, or **OpenAI** -- pick one from the
-in-panel dropdown (only available providers are shown; the choice persists).
+The launcher finds your installed Steam games, starts them and records play
+time. It can stay in the system tray and start together with Windows.
 
-- **Gemini** -- direct API with a free key ([Google AI Studio](https://aistudio.google.com/apikey)),
-  entered in Settings and stored in the OS Credential Manager. The model is chosen
-  in Settings; the default is `gemini-3.6-flash`.
-- **Claude** -- your existing [Claude Code](https://claude.ai/code) CLI, no separate key.
-- **OpenAI** -- your existing [Codex CLI](https://openai.com/codex/), no separate key.
+## AI providers
 
-The CLIs are spawned directly as subprocesses -- the same pattern documented for
-[headless Claude Code](https://code.claude.com/docs/en/headless). No OAuth tokens
-are extracted or shared; each user authenticates their own CLIs. Providers never
-fall back to one another silently.
+You need one of these. You can set up several and switch between them in the panel.
 
-### Screenshot vision & translation
+| Provider | What you need                                                                                                  | Used for             |
+| -------- | -------------------------------------------------------------------------------------------------------------- | -------------------- |
+| Gemini   | An API key from [Google AI Studio](https://aistudio.google.com/apikey). Google offers a free tier with limits. | Chat and translation |
+| Claude   | The [Claude Code](https://code.claude.com/docs/en/overview) command line tool, installed and signed in         | Chat                 |
+| OpenAI   | The [Codex](https://developers.openai.com/codex/cli) command line tool, installed and signed in                | Chat                 |
 
-Ask about the current frame with any provider -- captured via
-Windows.Graphics.Capture, no injection. A screenshot is taken with the image
-button, or by Ctrl+Shift+A / Ctrl+Shift+T for a linked game. It is shown in the
-panel, kept only in memory, and sent only when you press Enter or click.
-**Retake** takes it again, **Remove** discards it, and hiding Sage drops it. You
-see every screenshot before it is sent.
+The app looks for the command line tools in Windows first and then in WSL. After
+installing one, click **Re-check CLIs** in Settings.
 
-- **Ctrl+Shift+T** takes a screenshot and opens the translate tab; Enter (or
-  **Translate**) sends it for translation.
-- **Ctrl+Shift+A** takes a screenshot and stages a preset question about it;
-  Enter sends both.
+If a provider fails, you see an error. The app never sends your question to a
+different provider instead.
 
-Sage only uses a _linked_ window: games in your library link automatically, and
-any other window shows a one-click **Link** control for that session. Until a
-window is linked, nothing about it -- not its name, not a screenshot -- is sent.
+## How it works
 
-### Desktop launcher
+The panel is a separate window that Windows draws above the game. The app does
+not load code into the game, change its files or read its memory.
 
-A Tauri 2 + Svelte 5 GUI for your library: Steam auto-discovery, Steam-CDN cover
-art, one-click launch, play-time tracking via an external process watcher, tray,
-launch-on-startup, and an in-app Settings panel (provider key + detection,
-default provider, hotkey reference, launcher toggles).
+This is what happens to a question:
 
-## Stack
-
-| Layer        | Choice                                             | Notes                                                                    |
-| ------------ | -------------------------------------------------- | ------------------------------------------------------------------------ |
-| App          | [Tauri 2][tauri] + [Svelte 5][svelte] + Tailwind 4 | One process, two windows: library + transparent overlay                  |
-| Capture      | [windows][windows] crate (WinRT)                   | Windows.Graphics.Capture -> D3D11 -> PNG; foreground-HWND game detection |
-| Async / HTTP | [tokio][tokio] + [reqwest][reqwest]                | Gemini streaming + CLI subprocesses off the UI thread                    |
-| Shared state | [parking_lot][parking_lot]                         | Fast mutex for the shared app state                                      |
-| Secrets      | [keyring][keyring]                                 | Gemini key in the Windows Credential Manager                             |
-| Build        | [cargo-xwin][cargo-xwin]                           | MSVC cross-compile from WSL2                                             |
-| Logging      | [tracing][tracing]                                 | Structured logs to `launcher.log`                                        |
-
-## Quick start
-
-1. **Get a free Gemini key** at [Google AI Studio](https://aistudio.google.com/apikey)
-   -- no billing required. (Or skip it and use your existing Claude / OpenAI CLI.)
-2. **Run** `launcher.exe`, open **Settings -> Providers**, and paste your Gemini
-   key (stored in the Windows Credential Manager). Claude / OpenAI are detected
-   automatically if their CLIs are installed.
-3. **Play.** With a game in the foreground, press **Ctrl+Shift+G** to open Sage,
-   type a question, and optionally take a screenshot with the image button. A
-   window outside your library opens unlinked: click **Link** once to use it for
-   the session. **Ctrl+Shift+T** (translate) and **Ctrl+Shift+A** (preset
-   question) take a screenshot of the linked game and show it; Enter sends it.
-
-## Layout
-
-```
-├── Cargo.toml                  # workspace root
-├── crates/
-│   └── launcher/               # the whole app (Tauri 2 + Svelte 5)
-│       ├── src/                # Svelte frontend (runes): library + overlay UI
-│       └── src-tauri/          # Rust backend: overlay window, WGC capture,
-│                               #   in-process AI dispatch, Steam discovery, secrets
-├── config.example.toml         # optional legacy key fallback (no real key)
-└── scripts/build.sh            # release build -> release/
+```mermaid
+sequenceDiagram
+    actor You
+    participant Game as Game window
+    participant Sage as Sage panel
+    participant AI as AI provider
+    You->>Sage: Type a question
+    opt With a screenshot
+        Sage->>Game: Take a screenshot
+        Sage-->>You: Show it, so you can check it
+    end
+    You->>Sage: Press Enter
+    Sage->>AI: Send the question and the screenshot
+    AI-->>Sage: Answer
+    Sage-->>You: Show the answer
+    Note over Sage: Save the chat text on this PC
 ```
 
-## Building from source
+These are the parts of the app and what they connect to:
 
-Built from WSL2 with [`cargo-xwin`][cargo-xwin] -- no native Visual Studio needed.
+```mermaid
+flowchart LR
+    Game[Game window]
+    subgraph App[AI Game Companion]
+        Launcher[Launcher window]
+        Panel[Sage panel]
+        Backend[Backend in Rust]
+    end
+    Steam[Steam library on this PC]
+    Files[Settings and chats on this PC]
+    Gemini[Gemini API]
+    Claude[Claude Code tool]
+    Codex[Codex tool]
 
-The toolchain is pinned in `rust-toolchain.toml` (run `rustup toolchain install`
-in the repository), Node in `.nvmrc` (`nvm install`), and every CLI tool the
-gates use in `scripts/ci-tools.env` (install each at the version listed there;
-the local gate names any that is missing or different).
-
-```bash
-sudo apt install clang lld llvm
-
-cargo xwin build -p launcher --target x86_64-pc-windows-msvc   # debug
-./scripts/build.sh                                              # release -> release/
+    Launcher <--> Backend
+    Panel <--> Backend
+    Game -- screenshot --> Backend
+    Steam -- list of games --> Backend
+    Backend <--> Files
+    Backend <--> Gemini
+    Backend <--> Claude
+    Backend <--> Codex
 ```
 
-Lint and test gates: `./scripts/ci-check.sh` (every check this machine can run),
-`./scripts/ci-check.sh --list` (the table), `./scripts/ci-check.sh --job <tag>`
-(one CI job).
+The app is built with [Tauri 2](https://tauri.app) and Rust. The user interface
+uses [Svelte 5](https://svelte.dev). Screenshots use the Windows.Graphics.Capture
+interface of Windows.
+
+## Privacy
+
+**What is sent with a question.** Your question, up to 20 earlier questions and
+answers from the same game's chat, the game's name (for Steam games also its
+Steam ID) and the screenshot, if you added one. For a window you linked yourself,
+the file name and product name of its program are sent instead. All of this goes to
+the provider you chose, whose own terms and privacy rules apply.
+
+**What is stored on your PC.**
+
+- Chat text, separately for each game, for up to about two years. Screenshots are
+  not part of saved chats. **New chat** deletes the chat of the current game. In
+  Settings you can turn saving off or delete all chats.
+- Your Gemini key, in the Windows Credential Manager. If you still have a key in a
+  `config.toml` file from an older version, it is stored there as plain text. Enter
+  it in Settings and delete it from the file.
+- Your game list, play time and settings.
+
+**Other connections.** The app loads its fonts from Google Fonts and game covers
+from Steam's servers. It has no user account and collects no usage data.
+
+## Limits
+
+- The panel cannot appear over games in exclusive fullscreen mode.
+- The hotkeys cannot be changed yet.
+- Only Steam games are found automatically. Other games work through **Link**.
+- Translation works only with Gemini, and only into English.
+- Gemini answers without searching the web, so it may not know recent game
+  updates. AI answers can be wrong.
+- The app is not made for competitive games with anti-cheat software. Check the
+  rules of your game before you use it there.
 
 ## Troubleshooting
 
-- **Overlay doesn't appear over the game** -- use borderless / fullscreen-windowed
-  mode; a topmost window can't composite over true exclusive fullscreen.
-- **Claude / OpenAI missing from the dropdown** -- their CLIs may still be
-  detecting (especially under WSL); open Settings and press **Re-check CLIs**.
-- **Screenshot is black** -- some protected/DRM content or minimized windows can't
-  be captured via Windows.Graphics.Capture; try borderless.
-- **Gemini errors** -- "invalid key" re-enter it in Settings; "rate limited" the
-  free tier allows roughly 250 requests/day.
+| Problem                             | What to do                                                                                                      |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| The panel does not appear           | Set the game to borderless or windowed mode.                                                                    |
+| A hotkey does nothing               | Another program may use it. **Settings > Hotkeys** shows which one failed. Close that program and restart Sage. |
+| Claude or OpenAI is not available   | Check that the tool is installed and signed in, then click **Re-check CLIs** in Settings.                       |
+| The screenshot is black             | Protected content cannot be captured. Otherwise, try borderless mode.                                           |
+| Gemini reports an invalid key       | Enter the key again under **Settings > Providers**.                                                             |
+| Gemini reports that you hit a limit | Wait and try again, or choose another model in Settings.                                                        |
 
-## Design principles
+If this does not help, open an
+[issue](https://github.com/Wintersta7e/AiGameCompanion/issues). The log file helps
+to find the cause: **Settings > About > Open logs**. Read it before you share it,
+as it can contain details about your PC. Report security problems privately, as
+described in [SECURITY.md](SECURITY.md).
 
-1. **Can't crash the game.** Sage is a separate window, not injected code -- a bug
-   in the companion never takes the game down with it.
-2. **Bring your own AI, no middleman.** Gemini talks direct; Claude / OpenAI spawn
-   your own authenticated CLIs. No tokens extracted, no shared service.
-3. **No silent fallback.** Providers never switch behind your back -- a failed
-   request fails loudly rather than leaking your prompt to a different vendor.
-4. **Secrets stay secret.** A Gemini key entered in Settings lives in the Windows
-   Credential Manager. A key left in a legacy `config.toml` is still read from
-   there in plaintext, so move it into Settings and clear the file.
-5. **No telemetry or analytics.** Nothing reports usage back to us. Two things
-   are worth knowing about anyway: the UI loads its fonts from Google Fonts at
-   startup, and Gemini answers from the model alone -- it does not search the
-   web.
-6. **Chats stay on this PC.** Each linked game's chat text is saved on this PC,
-   outside the roaming profile and outside the folder "Open config folder"
-   opens, for up to about two years -- never screenshots. Up to the last 20
-   exchanges are sent with each question. New chat deletes that game's saved
-   chat; Settings turns saving off and deletes all saved chats.
+## Build from source
+
+The Windows program is built on Linux or WSL2 with
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin). Visual Studio is not needed.
+
+1. Install the system packages: `sudo apt install clang lld llvm jq`.
+2. Install Rust with [rustup](https://rustup.rs) and Node.js with
+   [nvm](https://github.com/nvm-sh/nvm). In the repository, run
+   `rustup toolchain install` and `nvm install`. Both read the version from the
+   repository.
+3. Install `cargo-xwin` in the version listed in
+   [`scripts/ci-tools.env`](scripts/ci-tools.env).
+4. Install the packages of the user interface and build:
+
+```bash
+npm ci --prefix crates/launcher
+./scripts/build.sh
+```
+
+The finished program is in `release/`.
+
+Before you open a pull request, run the checks:
+
+```bash
+./scripts/ci-check.sh          # all checks that can run on this machine
+./scripts/ci-check.sh --list   # list the checks
+```
+
+| Path                        | Content                                                 |
+| --------------------------- | ------------------------------------------------------- |
+| `crates/launcher/src`       | User interface: launcher and panel (Svelte, TypeScript) |
+| `crates/launcher/src-tauri` | Backend (Rust)                                          |
+| `scripts`                   | Build, checks and release                               |
+| `config.example.toml`       | Optional key file from older versions                   |
+
+Changes in each version are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE). Release notes live in [CHANGELOG.md](CHANGELOG.md).
-
----
-
-<sub>AI Game Companion is a personal tool -- built for my own use, with no
-telemetry or analytics. It runs as a separate transparent window composited over
-the game: it does not inject code, read or modify game memory, or touch network
-traffic or game logic. You are responsible for complying with each AI provider's
-terms of service. Not chasing adoption, but if it looks useful, you're welcome to
-try it.</sub>
-
-[tauri]: https://tauri.app
-[svelte]: https://svelte.dev
-[windows]: https://github.com/microsoft/windows-rs
-[tokio]: https://tokio.rs
-[reqwest]: https://docs.rs/reqwest
-[parking_lot]: https://docs.rs/parking_lot
-[keyring]: https://docs.rs/keyring
-[cargo-xwin]: https://github.com/rust-cross/cargo-xwin
-[tracing]: https://docs.rs/tracing
+[MIT](LICENSE)
