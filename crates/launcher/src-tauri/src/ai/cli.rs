@@ -414,9 +414,11 @@ fn is_start_line(line: &str) -> bool {
 }
 
 /// The version probe run inside WSL, with the CLI name quoted like any argument.
+/// It ends the shell with the CLI's exit status: a further prompt could print
+/// on stdout, where it would pass for the CLI's version line.
 fn version_script(name: &str) -> String {
     format!(
-        "{}{} --version </dev/null",
+        "{}{} --version </dev/null; exit \"$?\"",
         start_marker(),
         shell_escape(name)
     )
@@ -1822,7 +1824,7 @@ mod tests {
     fn version_probe_escapes_the_name() {
         assert_eq!(
             version_script("x; y"),
-            format!("{}'x; y' --version </dev/null", start_marker())
+            format!("{}'x; y' --version </dev/null; exit \"$?\"", start_marker())
         );
     }
 
@@ -1984,6 +1986,7 @@ mod tests {
 
     /// Only a CLI that prints its own version line counts as installed: a
     /// shell that ran nothing, or a CLI that printed nothing, also ends with 0.
+    /// The last profile prints at every prompt, as some distributions' do.
     #[cfg(unix)]
     #[test]
     fn detection_needs_the_version_line() {
@@ -1991,7 +1994,7 @@ mod tests {
         const SILENT: &str = "aigc-test-silent-cli";
         let limit = std::time::Duration::from_secs(10);
         let clis = [(VERSIONED, "echo 'cli 1.0'"), (SILENT, "exit 0")];
-        for profile in ["exec sh\n", ""] {
+        for profile in ["exec sh\n", "", "PROMPT_COMMAND='printf noise'\n"] {
             let (_fake, _) = install_profiled_wsl("detect", profile, &clis);
             let found = [NO_CODEX, SILENT, VERSIONED].map(|name| detect_cli(name, limit));
             println!("profile {profile:?}: {found:?}");
