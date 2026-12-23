@@ -461,10 +461,10 @@ jobs:
         run: ./scripts/ci-check.sh --job rust
 
   # Measures the Windows tests' coverage on every run from its own instrumented
-  # build. The aggregate job does not need it: coverage is reported, never
-  # required, and the job fails only when nothing was measured.
+  # build. It fails when more lines are uncovered than the ceiling in the step
+  # table allows, or when nothing was measured.
   coverage:
-    name: Coverage report (Windows, measure only)
+    name: Coverage report (Windows)
     runs-on: windows-2025-vs2026
     timeout-minutes: 20
     permissions:
@@ -505,7 +505,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@${{ steps.pins.outputs.CARGO_LLVM_COV }}
           fallback: none
-      - name: Measure coverage
+      - name: Measure coverage against its ceiling
         run: ./scripts/ci-check.sh --job coverage
 
   # Lists each pin beside the newest upstream release, weekly or by hand. The
@@ -606,7 +606,16 @@ jobs:
   aggregate:
     name: Result of the needed CI jobs
     if: always()
-    needs: [rust, rust-host, frontend, release-audit, supply-chain, workflows, secrets, hygiene]
+    needs:
+      - rust
+      - rust-host
+      - coverage
+      - frontend
+      - release-audit
+      - supply-chain
+      - workflows
+      - secrets
+      - hygiene
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

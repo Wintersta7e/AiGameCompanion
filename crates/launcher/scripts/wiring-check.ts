@@ -78,7 +78,6 @@ export const NON_BLOCKING_JOBS: readonly string[] = [
   'canary-linux',
   'canary-windows',
   'freshness',
-  'coverage',
   'cache-prune',
   'scorecard',
 ];

@@ -1141,6 +1141,23 @@ tsc_listed_files() {
 	awk '/node_modules/ { next } /^([A-Za-z]:)?\// { n++; next } { print } END { printf "tsc: %d files type-checked\n", n }'
 }
 
+# Filters the cargo llvm-cov table: prints it, then its uncovered lines beside
+# the ceiling, and fails above the ceiling or without a TOTAL line. The tool's
+# own --fail-uncovered-lines prints nothing and counts lines another way than the
+# table does, so it can pass a table that is above the ceiling.
+coverage_ceiling() {
+	awk -v max="$1" '
+		{ print }
+		$1 == "TOTAL" && $9 ~ /^[0-9]+$/ { missed = $9; seen = 1 }
+		END {
+			if (!seen) { print "coverage ceiling: FAIL the table has no TOTAL line"; exit 1 }
+			over = missed + 0 > max + 0
+			printf "coverage ceiling: %s%d uncovered lines, at most %d allowed\n", over ? "FAIL " : "", missed, max
+			exit over
+		}
+	'
+}
+
 # ---------------------------------------------------------------------------
 # The secret scan's self-test: throwaway repositories outside the checkout,
 # git run without the host's config, tokens whose body is generated here at
@@ -1777,6 +1794,23 @@ st_audits() {
 		'No findings to report.'
 }
 
+# st_ceiling <label> <ceiling> <expected status> <expected last line> <table line>
+st_ceiling() {
+	local out status=0 why=''
+	out=$(printf '%s\n' "$5" | coverage_ceiling "$2") || status=$?
+	[[ "${status}" -eq "$3" ]] || why+="status ${status}, expected $3; "
+	[[ "${out}" == "$5"$'\n'"$4" ]] || why+="printed '${out}'; "
+	st_case "$1" "${why}"
+}
+
+st_ceilings() {
+	local total='TOTAL 900 300 66.67% 40 10 75.00% 500 120 76.00% 0 0 -'
+	st_ceiling 'a coverage table at its ceiling' 120 0 'coverage ceiling: 120 uncovered lines, at most 120 allowed' "${total}"
+	st_ceiling 'a coverage table above its ceiling' 119 1 \
+		'coverage ceiling: FAIL 120 uncovered lines, at most 119 allowed' "${total}"
+	st_ceiling 'a coverage table without a total' 120 1 'coverage ceiling: FAIL the table has no TOTAL line' 'main.rs 9 3'
+}
+
 runner_self_test() {
 	local repo tool_version
 	repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || return 1
@@ -1801,6 +1835,7 @@ runner_self_test() {
 	st_usages
 	st_matchers "${repo}/.github/problem-matchers.json"
 	st_audits
+	st_ceilings
 	if require_non_root_user 0 >/dev/null; then st_case 'root is refused' 'uid 0 passed'; else st_case 'root is refused' ''; fi
 	if require_non_root_user 1000 >/dev/null; then st_case 'a user is let through' ''; else st_case 'a user is let through' 'uid 1000 failed'; fi
 	rm -rf -- "${ST_DIR}"
@@ -1815,6 +1850,11 @@ runner_self_test() {
 # node_modules, which runs the installed copy or fails, never a fetched one.
 
 declare_table() {
+	# The most lines the Windows tests may leave uncovered: 2449 measured
+	# 2026-12-23, rounded up to the next 50. A count, not a share: the inline
+	# test modules count as covered source, so any added test lifts a share.
+	# Code no test can reach raises it by an edit here.
+	local uncovered_lines=2450
 	row name='runner self-test' tags=workflows category=both target=any tools=jq,git \
 		count='^runner self-test: ' zero='cases ([0-9]+)' \
 		cmd='source scripts/ci-check.sh && runner_self_test'
@@ -1848,9 +1888,10 @@ declare_table() {
 	# Coverage is measured only by its own CI job, on the Windows runner:
 	# cargo-xwin has no llvm-cov subcommand. TOTAL counts regions, so it is 0
 	# exactly when no file was measured.
-	row name='coverage report (Windows tests)' tags=coverage category=non-blocking target=windows \
-		tools=rust,cargo-llvm-cov requires='vite build' count='^TOTAL |^[^ ]+\.rs +[0-9]+ ' zero='^TOTAL +([0-9]+)' \
-		cmd='cargo llvm-cov --workspace --all-features --locked'
+	row name='coverage report (Windows tests)' tags=coverage category=ci-only target=windows \
+		tools=rust,cargo-llvm-cov requires='vite build' count='^TOTAL |^[^ ]+\.rs +[0-9]+ |^coverage ceiling: ' \
+		zero='^TOTAL +([0-9]+)' \
+		cmd="cargo llvm-cov --workspace --all-features --locked | { source scripts/ci-check.sh && coverage_ceiling ${uncovered_lines}; }"
 	row name='clippy (Linux host)' tags=rust-host category=both target=linux tools=rust count=none \
 		cmd='cargo clippy --workspace --all-targets --locked -- -D warnings'
 	row name='tests (Linux host)' tags=rust-host category=both target=linux tools=rust,node requires='vite build' \
@@ -1880,9 +1921,11 @@ declare_table() {
 		cmd='source ../../scripts/ci-check.sh && node node_modules/knip/bin/knip.js --include dependencies,unlisted,unresolved --debug --no-progress | knip_project_files'
 	row name='test identity self-test' tags=frontend category=both target=any tools=node,git \
 		count='^test identity self-test: ' zero='cases ([0-9]+)' cmd='node crates/launcher/scripts/test-ids.selftest.ts'
-	row name='frontend unit tests + test identity' tags=frontend category=both target=any tools=node,npm dir=. \
-		count='^# tests [0-9]+$|^test identity: ' zero='ids ([0-9]+)' \
-		cmd='node --version && npm --prefix crates/launcher test | node crates/launcher/scripts/test-ids.ts tap scripts/test-baselines/frontend.list'
+	# The run writes its coverage beside the TAP output; the old file goes first, so
+	# a run that wrote none cannot be judged by an earlier one.
+	row name='frontend unit tests + test identity + coverage floor' tags=frontend category=both target=any tools=node,npm dir=. \
+		count='^# tests [0-9]+$|^test identity: |^test coverage: ' zero='ids ([0-9]+)' \
+		cmd='node --version && rm -f crates/launcher/node_modules/.test-coverage.lcov && npm --prefix crates/launcher test | node crates/launcher/scripts/test-ids.ts tap scripts/test-baselines/frontend.list crates/launcher/node_modules/.test-coverage.lcov'
 	row name='npm audit self-test' tags=frontend category=both target=any tools=node \
 		count='^npm audit self-test: ' zero='cases ([0-9]+)' cmd='node crates/launcher/scripts/npm-audit.selftest.ts'
 	# npm audit exits 1 on any finding, ignored or not; the checker owns the verdict.
