@@ -19,11 +19,18 @@ Object.assign(window.HTMLCanvasElement.prototype, {
 
 interface Asked {
   question: string;
+  /** Everything the page passed to `ask_sage`. */
+  args: Record<string, unknown>;
   /** Send one event of the request on its channel, as the backend does. */
   send: (event: Record<string, unknown>) => void;
   finish: () => void;
 }
 const asked: Asked[] = [];
+// The other commands the page sent, in order.
+const calls: { cmd: string; args: Record<string, unknown> }[] = [];
+const lastCall = (cmd: string) => calls.findLast((call) => call.cmd === cmd)?.args;
+// Why the next `clear_chat` is refused; null to clear the chat.
+let clearRefusal: string | null = null;
 // What `load_chat` returns: the chat on screen, as the backend shows it.
 let chatView: Record<string, unknown> = {
   displayGeneration: 1,
@@ -38,13 +45,14 @@ const translations: {
 }[] = [];
 
 answerCommands((cmd, args) => {
+  calls.push({ cmd, args });
   switch (cmd) {
     case 'get_settings':
       return { active_provider: 'gemini', hints_first: false, save_chats: true };
     case 'available_providers':
       return {
         gemini: true,
-        claude: false,
+        claude: true,
         openai: false,
         gemini_model: 'm',
         claude_model: '',
@@ -65,6 +73,7 @@ answerCommands((cmd, args) => {
       };
       asked.push({
         question: String(args['question']),
+        args,
         send,
         finish: () => {
           send({ kind: 'done' });
@@ -74,7 +83,22 @@ answerCommands((cmd, args) => {
     }
     case 'shot_png':
       return new ArrayBuffer(4);
+    case 'take_shot':
+      return { id: 50, slot: args['slot'], width: 10, height: 10, region: false };
+    case 'link_game':
+      return { ...shownGame, linked: true };
+    case 'clear_chat':
+      if (clearRefusal !== null) return Promise.reject(new Error(clearRefusal));
+      chatView = {
+        ...chatView,
+        displayGeneration: Number(chatView['displayGeneration']) + 1,
+        exchanges: [],
+      };
+      return chatView;
     case 'drop_shot':
+    case 'cancel_sage':
+    case 'set_active_provider':
+    case 'set_hints_first':
       return null;
     case 'translate_screen':
       return new Promise((resolve) => {
@@ -89,6 +113,14 @@ answerCommands((cmd, args) => {
       return Promise.reject(new Error(`no mock for ${cmd}`));
   }
 });
+
+const shownGame = {
+  hwnd: 21,
+  pid: 22,
+  exe: 'C:\\Invented\\third.exe',
+  title: 'Third Game',
+  name: 'Third Game',
+};
 
 const overlay = await mountComponent(new URL('./Overlay.svelte', import.meta.url), {}, 'overlay');
 await emitEvent('overlay-status', {
@@ -275,4 +307,159 @@ void test('Overlay: a show over another game keeps no earlier translation', asyn
   await settle();
   assert.equal(shownText(), null, 'the earlier game translation is still shown');
   assert.ok(!noteShown(), 'the earlier game translation note is still shown');
+});
+
+const enter = async () => {
+  input().dispatchEvent(
+    new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event,
+  );
+  await settle();
+};
+const ask = async (question: string): Promise<Asked> => {
+  const before = asked.length;
+  await type(question);
+  await enter();
+  const request = asked.at(-1);
+  assert.ok(request && asked.length === before + 1, `"${question}" was not sent`);
+  return request;
+};
+const labelled = (label: string) =>
+  [...overlay.target.querySelectorAll('button')].find((b) =>
+    (b.getAttribute('aria-label') ?? b.textContent.trim()).startsWith(label),
+  );
+const lastAnswer = () =>
+  [...overlay.target.querySelectorAll('.msg.sage')].at(-1)?.textContent.trim() ?? '';
+
+void test('Overlay: nothing is sent about a window until it is linked', async () => {
+  await click(labelled('Chat'));
+  chatView = { displayGeneration: 10, exchanges: [], save: { state: 'on' }, notice: null };
+  await emitEvent('overlay-status', { ...shownGame, linked: false });
+  const before = asked.length;
+  await type('Can you see this?');
+  await enter();
+  await click(labelled('Take screenshot'));
+  assert.equal(asked.length, before, 'a question about an unlinked window was sent');
+  assert.equal(lastCall('take_shot'), undefined, 'an unlinked window was captured');
+  assert.equal(input().disabled, true);
+  assert.equal(chip('Where do I go next?'), undefined);
+
+  await click(labelled('Link third.exe'));
+  assert.deepEqual(lastCall('link_game'), { hwnd: 21, pid: 22 });
+  assert.equal(input().disabled, false);
+  (await ask('Can you see this now?')).finish();
+  await settle();
+});
+
+void test('Overlay: Stop cancels the request and later text is dropped', async () => {
+  const request = await ask('Tell me a long story');
+  request.send({ kind: 'chunk', text: 'ONCE UPON' });
+  await settle();
+  await click(labelled('Stop'));
+  assert.deepEqual(lastCall('cancel_sage'), { requestId: request.args['requestId'] });
+  request.send({ kind: 'chunk', text: ' A TIME' });
+  await settle();
+  assert.match(lastAnswer(), /ONCE UPON/u);
+  assert.doesNotMatch(lastAnswer(), /A TIME/u);
+  assert.ok(labelled('Send'), 'no question can be asked after Stop');
+});
+
+void test('Overlay: a failed answer shows why and offers nothing to copy', async () => {
+  const request = await ask('What is this?');
+  request.send({ kind: 'error', message: 'the provider is busy' });
+  await settle();
+  assert.match(lastAnswer(), /\[error\] the provider is busy/u);
+  assert.doesNotMatch(lastAnswer(), /Copy/u);
+});
+
+void test('Overlay: an answer for a chat no longer on screen is not shown', async () => {
+  const loads = () => calls.filter((call) => call.cmd === 'load_chat').length;
+  const request = await ask('Which chat is this?');
+  const before = loads();
+  request.send({ kind: 'chunk', text: 'WRONG CHAT', displayGeneration: 99 });
+  assert.equal(loads(), before + 1, 'the stale chat was not reloaded');
+  await settle();
+  assert.ok(!overlay.target.textContent.includes('WRONG CHAT'));
+  request.finish();
+  await settle();
+});
+
+void test('Overlay: a drawn screenshot goes with one question only', async () => {
+  await click(labelled('Take screenshot'));
+  const withShot = await ask('What is on screen?');
+  assert.equal(withShot.args['shotId'], 50);
+  withShot.finish();
+  await settle();
+  const without = await ask('And now?');
+  assert.equal(without.args['shotId'], null, 'the screenshot was sent twice');
+  without.finish();
+  await settle();
+});
+
+void test('Overlay: hints first goes with each question and offers its follow-ups', async () => {
+  const plain = await ask('How do I win?');
+  assert.equal(plain.args['hints'], false);
+  plain.send({ kind: 'chunk', text: 'Use fire.' });
+  plain.finish();
+  await settle();
+  assert.equal(chip('Another hint'), undefined);
+
+  await click(labelled('Hints first'));
+  assert.deepEqual(lastCall('set_hints_first'), { on: true });
+  const hinted = await ask('How do I win?');
+  assert.equal(hinted.args['hints'], true);
+  hinted.send({ kind: 'chunk', text: 'Look up.' });
+  hinted.finish();
+  await settle();
+  await click(chip('Another hint'));
+  assert.equal(asked.at(-1)?.question, 'Give me another hint.');
+  await finishAnswer();
+  await click(chip('Full answer'));
+  assert.equal(asked.at(-1)?.question, 'Give me the full answer.');
+  await finishAnswer();
+  assert.equal(chip('Another hint'), undefined, 'a hint is offered after the full answer');
+});
+
+void test('Overlay: a question goes to the provider picked in the list', async () => {
+  await click(overlay.target.querySelector<HTMLButtonElement>('.provider-pill') ?? undefined);
+  const rows = [...overlay.target.querySelectorAll<HTMLButtonElement>('.prov-row')];
+  assert.deepEqual(
+    rows.map((row) => row.querySelector('.pname')?.textContent),
+    ['Gemini', 'Claude'],
+    'a provider that cannot answer is offered',
+  );
+  await click(rows[1]);
+  assert.deepEqual(lastCall('set_active_provider'), { provider: 'claude' });
+  const request = await ask('Who are you?');
+  assert.equal(request.args['provider'], 'claude');
+  request.finish();
+  await settle();
+});
+
+void test('Overlay: New chat clears the chat on screen, or says why it could not', async () => {
+  const saved = {
+    savedAt: '2026-11-01T10:00:00Z',
+    question: 'A saved question',
+    answer: 'A SAVED ANSWER',
+    provider: 'gemini',
+    model: 'm',
+    screenshot: false,
+  };
+  chatView = { displayGeneration: 20, exchanges: [saved], save: { state: 'on' }, notice: null };
+  await emitEvent('overlay-status', { ...shownGame, linked: true });
+  const shown = () => overlay.target.textContent;
+  assert.match(shown(), /A SAVED ANSWER/u);
+
+  clearRefusal = 'the file is in use';
+  await click(labelled('New chat'));
+  assert.match(shown(), /the file is in use/u);
+  assert.match(shown(), /A SAVED ANSWER/u, 'the chat that was kept is not shown');
+
+  clearRefusal = null;
+  const request = await ask('Still there?');
+  await click(labelled('New chat'));
+  assert.deepEqual(lastCall('cancel_sage'), { requestId: request.args['requestId'] });
+  assert.deepEqual(lastCall('clear_chat'), { displayGeneration: 20 });
+  request.send({ kind: 'chunk', text: 'LATE TEXT', displayGeneration: 21 });
+  await settle();
+  assert.doesNotMatch(shown(), /A SAVED ANSWER|the file is in use|LATE TEXT/u);
 });

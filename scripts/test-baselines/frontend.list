@@ -1,10 +1,18 @@
 DetailPanel: a game still launching can be launched again from its button run
 NO_SHOT: a reset leaves nothing to send or wait for run
+Overlay: New chat clears the chat on screen, or says why it could not run
 Overlay: Quick ask stages its question only into an empty field run
+Overlay: Stop cancels the request and later text is dropped run
 Overlay: a chip sends its own text and keeps the typed draft run
+Overlay: a drawn screenshot goes with one question only run
+Overlay: a failed answer shows why and offers nothing to copy run
+Overlay: a question goes to the provider picked in the list run
 Overlay: a show over another game keeps no earlier translation run
 Overlay: a translation that lands after a newer screenshot is not shown under it run
+Overlay: an answer for a chat no longer on screen is not shown run
 Overlay: an earlier translation is not shown under a newer screenshot run
+Overlay: hints first goes with each question and offers its follow-ups run
+Overlay: nothing is sent about a window until it is linked run
 Overlay: turning saving on while an answer streams keeps the answer on screen run
 SettingsModal: a key save that fails keeps the modal open with its error run
 SettingsModal: closing while the key saves waits for the save, then closes run

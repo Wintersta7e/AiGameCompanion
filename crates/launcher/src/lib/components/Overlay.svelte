@@ -340,7 +340,11 @@
     const shown = game?.linked && chatReady ? game : null;
     const seq = shown ? (chatLoadSeq += 1) : 0;
     const generation = displayGeneration;
-    if (shown) chatReady = false;
+    if (shown) {
+      chatReady = false;
+      // No chat is on screen now, so a chat that was kept is shown again in full.
+      displayGeneration = 0;
+    }
     if (inflight !== 0) {
       try {
         await invoke('cancel_sage', { requestId: inflight });
