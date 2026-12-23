@@ -11,6 +11,8 @@ void test('formatPlayTime: no play time reads 0h', () => {
 
 void test('formatPlayTime: under an hour shows minutes', () => {
   assert.equal(formatPlayTime(45), '45m');
+  assert.equal(formatPlayTime(59), '59m');
+  assert.equal(formatPlayTime(60), '1h');
 });
 
 void test('formatPlayTime: hours, with minutes only when verbose', () => {
@@ -30,6 +32,20 @@ void test('formatLastPlayed: counts back in the largest whole unit', () => {
   assert.equal(formatLastPlayed(ago(3.5 * 60 * MINUTE)), '3 hours ago');
   assert.equal(formatLastPlayed(ago(2.5 * 24 * 60 * MINUTE)), '2 days ago');
   assert.equal(formatLastPlayed(ago(65 * 24 * 60 * MINUTE)), '2 months ago');
+  // Each unit starts at its first whole one, in the singular.
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+  for (const [ms, expected] of [
+    [2.5 * MINUTE, '2 minutes ago'],
+    [HOUR - 1000, '59 minutes ago'],
+    [HOUR + 1000, '1 hour ago'],
+    [DAY - 1000, '23 hours ago'],
+    [DAY + 1000, '1 day ago'],
+    [30 * DAY - 1000, '29 days ago'],
+    [30 * DAY + 1000, '1 month ago'],
+  ] as const) {
+    assert.equal(formatLastPlayed(ago(ms)), expected);
+  }
 });
 
 void test('formatLastPlayed: a time in the future shows its date', () => {

@@ -695,3 +695,32 @@ mod imp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Play time rounds to the nearest minute, so short sessions add up instead
+    /// of each being cut to zero.
+    #[test]
+    fn a_session_rounds_to_the_nearest_minute() {
+        let start = Instant::now();
+        let session = Session {
+            token: 1,
+            started: Some(start),
+        };
+        for (seconds, minutes) in [(0, 0), (29, 0), (30, 1), (89, 1), (90, 2), (3_600, 60)] {
+            assert_eq!(
+                session.minutes_until(start + Duration::from_secs(seconds)),
+                minutes,
+                "{seconds} s"
+            );
+        }
+        let launching = Session {
+            token: 2,
+            started: None,
+        };
+        assert_eq!(launching.minutes_until(start + Duration::from_mins(5)), 0);
+    }
+}

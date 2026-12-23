@@ -1754,6 +1754,86 @@ mod tests {
     }
 
     #[test]
+    fn a_request_names_its_own_providers_model() {
+        let available = ProviderAvailability {
+            gemini_model: "g".to_owned(),
+            claude_model: "c".to_owned(),
+            openai_model: "o".to_owned(),
+            ..AiState::default().availability("")
+        };
+        let named = all_providers().map(|provider| request_model(provider, &available));
+        assert_eq!(named, ["g", "c", "o"]);
+    }
+
+    #[test]
+    fn a_chat_payload_is_the_saved_tail_then_the_question() {
+        let tail = || vec![message("user", "A"), message("assistant", "B")];
+        for (recap, hints) in [(false, true), (false, false), (true, false)] {
+            let (system, messages) =
+                chat_payload(&target(true), tail(), "C".to_owned(), recap, hints);
+            assert_eq!(system, prompt::assemble(prompt_kind(recap, hints)));
+            assert_eq!(
+                messages,
+                [
+                    message("user", "A"),
+                    message("assistant", "B"),
+                    message("user", &format!("{STEAM_BLOCK}\n\nC")),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_screenshot_goes_out_as_padded_base64() {
+        assert_eq!(encode_png(&[0xFB, 0xFF, 0xFE, 1]), "+//+AQ==");
+    }
+
+    const HEAD: EventHead = EventHead {
+        request_id: 1,
+        conversation_id: 2,
+        display_generation: 3,
+    };
+
+    /// Text queued together reaches the overlay as one event, and the whole
+    /// answer comes back to be saved.
+    #[tokio::test]
+    async fn streamed_text_reaches_the_overlay_and_the_store() {
+        let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&events);
+        let channel = Channel::new(move |body| {
+            seen.lock().push(body.deserialize::<serde_json::Value>()?);
+            Ok(())
+        });
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send("Go ".to_owned()).unwrap();
+        tx.send("north".to_owned()).unwrap();
+        let producer = async move {
+            // Once the first burst was read, one more piece follows.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tx.send(".".to_owned()).unwrap();
+        };
+        let (answer, ()) = tokio::join!(forward_chunks(rx, channel, HEAD), producer);
+
+        assert_eq!(answer, Ok("Go north.".to_owned()));
+        let events = events.lock().clone();
+        let texts: Vec<_> = events.iter().map(|event| &event["text"]).collect();
+        assert_eq!(texts, ["Go north", "."]);
+        assert!(events.iter().all(|event| event["kind"] == "chunk"));
+    }
+
+    /// Once the overlay is gone the provider's next piece fails to send, which
+    /// is what ends the request.
+    #[tokio::test]
+    async fn a_closed_overlay_ends_the_stream() {
+        let channel = Channel::new(|_| Err(std::io::Error::other("gone").into()));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send("Go".to_owned()).unwrap();
+        let answer = forward_chunks(rx, channel, HEAD).await;
+        assert_eq!(answer, Err("overlay window closed".to_owned()));
+        assert!(tx.send("north".to_owned()).is_err());
+    }
+
+    #[test]
     fn availability_reads_only_the_cache() {
         let ai = AiState::default();
         ai.set_gemini(GeminiPresence {
@@ -2324,6 +2404,12 @@ mod tests {
             let mismatches = crate::util::mirror_mismatches(&typescript, &full, &empty, &source);
             assert!(mismatches.is_empty(), "{kind}: {mismatches:#?}");
         }
+        let chunk = serde_json::to_value(SageEvent::chunk(head, "Go".to_owned())).unwrap();
+        assert_eq!(chunk["text"], "Go", "{chunk}");
+        let done = SageEvent::done(head, Some(SaveState::On), Some(report()));
+        let done = serde_json::to_value(done).unwrap();
+        assert_eq!(done["save"]["state"], "on", "{done}");
+        assert_eq!(done["search"]["queries"][0], "foo", "{done}");
         let bare = serde_json::to_value(SageEvent::done(head, None, None)).unwrap();
         assert!(
             bare.get("save").is_none(),

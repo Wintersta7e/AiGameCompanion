@@ -1016,6 +1016,17 @@ mod tests {
             })
         );
 
+        // One side over the limit is enough: the frame is still fitted.
+        for ((w, h), fitted) in [((7680, 100), (3840, 50)), ((100, 4320), (50, 2160))] {
+            let long = source(Frame {
+                rgba: flat_frame(w, h, [1, 2, 3, 255]),
+                width: w,
+                height: h,
+                client_box: None,
+            });
+            assert_eq!((long.width, long.height), fitted, "{w}x{h}");
+        }
+
         // Fractional edges: start 9 * 0.75 = 6.75 -> 6, end 5110 * 0.75 =
         // 3832.5 -> 3833; start 23.25 -> 23, end 2873 * 0.75 = 2154.75 -> 2155.
         let fractional = source(Frame {
@@ -1386,7 +1397,6 @@ mod tests {
             }
         );
 
-        let before_clear = store.begin(ShotSlot::Chat);
         let third = hold(store.begin(ShotSlot::Translate), 3);
         assert!(third.id > second.id);
         store.drop_id(999);
@@ -1395,6 +1405,12 @@ mod tests {
             store.png(second.id).is_some() && store.png(third.id).is_some(),
             "dropping an id not held drops nothing"
         );
+
+        store.drop_id(second.id);
+        assert_eq!(store.png(second.id), None, "a removed screenshot is gone");
+        assert!(store.png(third.id).is_some(), "the other slot is kept");
+        let second = hold(store.begin(ShotSlot::Chat), 2);
+        let before_clear = store.begin(ShotSlot::Chat);
 
         assert_eq!(store.clear(), 2, "both slots were full");
         assert!(
@@ -1411,7 +1427,7 @@ mod tests {
             "a clear starts a new epoch"
         );
         let next = hold(fresh, 5);
-        assert_eq!(next.id, third.id + 1, "the stale completion took no id");
+        assert_eq!(next.id, second.id + 1, "the stale completion took no id");
         assert_eq!(store.clear(), 1, "the stale completion held nothing");
     }
 

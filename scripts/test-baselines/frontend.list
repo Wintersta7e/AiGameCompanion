@@ -1,17 +1,35 @@
 DetailPanel: a game still launching can be launched again from its button run
-NO_SHOT: a reset leaves nothing to send or wait for run
+GameList: a failed scan says why, and the next good one brings the list back run
+GameList: an empty library offers a scan, and the found games are listed run
+GameList: the search narrows the list whatever the case, and a click selects run
+Markdown: HTML and images in an answer are shown as text run
+Markdown: only a click on an https link of a finished answer opens it run
+Overlay: New chat clears the chat on screen, or says why it could not run
 Overlay: Quick ask stages its question only into an empty field run
+Overlay: Stop cancels the request and later text is dropped run
 Overlay: a chip sends its own text and keeps the typed draft run
+Overlay: a drawn screenshot goes with one question only run
+Overlay: a failed answer shows why and offers nothing to copy run
+Overlay: a question goes to the provider picked in the list run
 Overlay: a show over another game keeps no earlier translation run
 Overlay: a translation that lands after a newer screenshot is not shown under it run
+Overlay: an answer for a chat no longer on screen is not shown run
 Overlay: an earlier translation is not shown under a newer screenshot run
+Overlay: hints first goes with each question and offers its follow-ups run
+Overlay: nothing is sent about a window until it is linked run
 Overlay: turning saving on while an answer streams keeps the answer on screen run
 SettingsModal: a key save that fails keeps the modal open with its error run
 SettingsModal: closing while the key saves waits for the save, then closes run
-a game still launching can be launched again run
+StatusBar: names the failed hotkeys, the version and the number of games run
+TopBar: a pick that could not be saved still holds run
+TopBar: a saved provider that cannot answer stays the choice run
+TopBar: the gear opens Settings run
+TopBar: with nothing chosen the first provider that can answer shows, unsaved run
 afterSend: a shown shot becomes sent, anything else stays run
 chatNoticeText: a chat kept as a copy says what was left out and that a copy was kept run
 chatViewAction: a view replaces the chat only when its generation changed run
+dominantAccent: fails when the cover has no vivid pixel or cannot be read run
+dominantAccent: the hue of the vivid pixels, the most saturated first run
 drawn: a stale id changes nothing run
 formatHotkeyStatus: names every hotkey that failed run
 formatHotkeyStatus: ready when nothing failed run
@@ -28,6 +46,10 @@ formatLastPlayed: never played and unreadable dates run
 formatPlayTime: hours, with minutes only when verbose run
 formatPlayTime: no play time reads 0h run
 formatPlayTime: under an hour shows minutes run
+games store: a double click starts a game once run
+games store: a failed launch is told for its game and leaves the library run
+games store: a finished game reads its new play time run
+hashHue: a name always gets the same hue run
 heldShot: a hotkey take reported by shot-held lands like a button take run
 heldShot: a report after a newer take is stale and changes nothing run
 heldShot: a report of an older hotkey take never lands on a newer one run
@@ -39,7 +61,7 @@ received: a stale seq or a slot not taking returns the same object run
 renderAnswer: plain past the size cap, markdown below it run
 renderMode: long, slow or failed renders stay plain run
 replaced: a take a newer one replaced leaves the slot empty, with no message run
-saveStatusText: one line per save state, and none of them deletes run
+saveStatusText: one line per save state run
 sendBlocked: a take or a fetch in progress blocks a send run
 sendableShot: an id only once the preview is shown run
 sendsQuestion: Enter sends, Shift+Enter does not run
@@ -47,6 +69,7 @@ sendsQuestion: the Enter that confirms an IME composition does not send run
 shot states: one of each kind is reachable run
 showHintChips: shown only after a finished hinted answer run
 takeFailed and drawFailed: a failure blocks nothing and sends no id run
+toNodes: a newline in a paragraph is a line break, an escaped mark is text run
 toNodes: an inline br tag is a line break run
 toNodes: an unclosed fence is a code block run
 toNodes: an unknown token type becomes its raw text run
