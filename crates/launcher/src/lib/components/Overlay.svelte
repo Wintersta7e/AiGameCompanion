@@ -511,8 +511,14 @@
     if (slot === 'translate') {
       // The button was disabled while the screenshot was taken.
       await tick();
-      translateBtn?.focus();
+      focusTranslate();
     }
+  }
+
+  // Focus Translate for the hotkey. The ring is asked for: after a mouse click
+  // the browser hides it, and then nothing shows that Enter translates.
+  function focusTranslate() {
+    translateBtn?.focus({ focusVisible: true });
   }
 
   // The chip's image: the preview scaled into THUMB_W x THUMB_H. The full
@@ -896,7 +902,7 @@
         // Stage only: Enter on the focused button, or a click, runs it.
         tab = 'translate';
         if (event.payload.take !== null) hotkeyTaking('translate', event.payload.take);
-        void tick().then(() => translateBtn?.focus());
+        void tick().then(focusTranslate);
       }),
       listen<HotkeyAction>('quick-ask', (event) => {
         if (event.payload.take !== null) hotkeyTaking('chat', event.payload.take);

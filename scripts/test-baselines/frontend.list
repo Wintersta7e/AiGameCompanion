@@ -18,6 +18,7 @@ Overlay: an earlier translation is not shown under a newer screenshot run
 Overlay: hints first goes with each question and offers its follow-ups run
 Overlay: nothing is sent about a window until it is linked run
 Overlay: the path of the game on screen can be read in full on hover run
+Overlay: the translate hotkey focuses Translate and asks for its focus ring run
 Overlay: turning saving on while an answer streams keeps the answer on screen run
 SettingsModal: a key save that fails keeps the modal open with its error run
 SettingsModal: closing while the key saves waits for the save, then closes run

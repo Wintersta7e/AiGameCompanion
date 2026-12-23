@@ -220,6 +220,20 @@ void test('Overlay: a translation that lands after a newer screenshot is not sho
   assert.equal(shownText(), 'TRANSLATION OF SHOT 12');
 });
 
+void test('Overlay: the translate hotkey focuses Translate and asks for its focus ring', async () => {
+  const button = translateButton();
+  assert.ok(button, 'no Translate button');
+  const asks: (FocusOptions | undefined)[] = [];
+  const focus = button.focus.bind(button);
+  button.focus = (options) => {
+    asks.push(options);
+    focus(options);
+  };
+  await emitEvent('translate-request', { take: null });
+  assert.equal(document.activeElement, button);
+  assert.deepEqual(asks, [{ focusVisible: true }]);
+});
+
 void test('Overlay: an earlier translation is not shown under a newer screenshot', async () => {
   const first = translations.length;
   // Shot 20 translated: its text is shown.
