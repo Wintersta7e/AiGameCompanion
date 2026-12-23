@@ -51,7 +51,7 @@
   };
   let srcDot = $derived(game ? (sourceColors[game.source] ?? 'var(--accent)') : 'var(--accent)');
 
-  let coverSrc = $derived(game?.cover_art_path && !coverError ? game.cover_art_path : null);
+  let coverSrc = $derived(!coverError && game?.cover_art_path ? game.cover_art_path : null);
   let initial = $derived(formatInitial(game?.name ?? ''));
   let shortName = $derived((game?.name ?? '').split(' ').slice(0, 2).join(' '));
   let playTime = $derived(formatPlayTime(game?.play_time_minutes ?? 0, true));
@@ -85,7 +85,7 @@
   let statusLabel = $derived(STATUS_LABELS[status] ?? 'Ready');
   let statusColor = $derived(STATUS_COLORS[status] ?? 'var(--accent)');
   let launchBusy = $derived(status === 'launching');
-  let blocked = $derived(game ? launchBlocked(game.id) : true);
+  let blocked = $derived(!game || launchBlocked(game.id));
   let launchLabel = $derived(LAUNCH_LABELS[status] ?? 'Launch');
   let beamLabel = $derived(BEAM_LABELS[status] ?? 'CTRL+SHIFT+G ⇄ OVERLAY');
 

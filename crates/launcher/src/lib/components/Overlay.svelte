@@ -205,9 +205,7 @@
   // The resume line after a break, and its recap chip.
   const recap = $derived.by(() => {
     const answers = messages.filter((m) => m.role === 'assistant' && m.complete === true);
-    const times = answers.flatMap((m) =>
-      m.completedAt === undefined || Number.isNaN(m.completedAt) ? [] : [m.completedAt],
-    );
+    const times = answers.map((m) => m.completedAt ?? NaN).filter((time) => !Number.isNaN(time));
     const newestAnswerAt = times.length > 0 ? Math.max(...times) : null;
     const offer = recapOffer({
       exchanges: answers.length,
@@ -220,6 +218,12 @@
       ...offer,
       since: newestAnswerAt === null ? '' : new Date(newestAnswerAt).toISOString(),
     };
+  });
+  const askPlaceholder = $derived.by(() => {
+    if (!game) return 'No game detected';
+    return game.linked
+      ? `Ask Sage about ${game.name || game.exe}…`
+      : 'Link this window to ask Sage';
   });
   // The exe's file name, for the link control ("Link foo.exe ...").
   const exeFile = $derived(game?.exe.split(/[\\/]/u).pop() ?? '');
@@ -297,7 +301,7 @@
     }
     const fallback = available[0];
     if (savedProvider) provider = savedProvider;
-    else if (!availability[provider] && fallback) provider = fallback;
+    else if (fallback && !availability[provider]) provider = fallback;
   }
 
   async function selectProvider(p: Provider) {
@@ -339,7 +343,7 @@
     prompt = '';
     // The saved chat on screen is deleted too; nothing is sent until the
     // emptied chat arrives. A later show or link makes the result stale.
-    const shown = game?.linked && chatReady ? game : null;
+    const shown = chatReady && game?.linked ? game : null;
     const seq = shown ? (chatLoadSeq += 1) : 0;
     const generation = displayGeneration;
     if (shown) {
@@ -565,23 +569,26 @@
     },
   ];
 
+  // Another chat, or none, takes the place of the one on screen.
+  function replaceMessages(exchanges: SavedExchange[]) {
+    for (const m of messages) m.thumb?.close();
+    messages = exchanges.flatMap((exchange) => savedMessages(exchange));
+    asking = false;
+    activeRequestId = 0;
+    // A late answer or thumbnail of the chat replaced here must not land in this one.
+    conversationId += 1;
+    copiedIndex = -1;
+    chatNotice = '';
+    // Another chat opens at its latest message.
+    chatScrollTop = null;
+  }
+
   // Show the chat `load_chat` returned for the window on screen. The chat
   // already shown only updates its status: its messages, and where the list
   // is scrolled, stay as they are.
   async function applyView(view: ChatView | null) {
     const action = chatViewAction(displayGeneration, view);
-    if (action !== 'status') {
-      for (const m of messages) m.thumb?.close();
-      messages = view && action === 'replace' ? view.exchanges.flatMap(savedMessages) : [];
-      asking = false;
-      activeRequestId = 0;
-      // A late answer or thumbnail of the chat replaced here must not land in this one.
-      conversationId += 1;
-      copiedIndex = -1;
-      chatNotice = '';
-      // Another chat opens at its latest message.
-      chatScrollTop = null;
-    }
+    if (action !== 'status') replaceMessages(view?.exchanges ?? []);
     // A chat kept as a copy says so once, whichever way its view applied.
     if (view?.notice) chatNotice = chatNoticeText(view.notice);
     displayGeneration = view?.displayGeneration ?? 0;
@@ -604,19 +611,64 @@
       await applyView(null);
       return;
     }
-    const view = await invoke<ChatView | null>('load_chat', {
-      hwnd: shown.hwnd,
-      pid: shown.pid,
-    }).catch(() => null);
+    let view: ChatView | null = null;
+    try {
+      view = await invoke<ChatView | null>('load_chat', { hwnd: shown.hwnd, pid: shown.pid });
+    } catch {
+      /* a chat that cannot be loaded shows as none */
+    }
     // A later show or link, or another window, makes this result stale.
     if (seq !== chatLoadSeq || game?.hwnd !== shown.hwnd || game.pid !== shown.pid) return;
     await applyView(view);
   }
 
+  // The chat screenshot as a question takes it: only a drawn one goes, and its
+  // preview becomes the chip's thumbnail.
+  function claimChatShot() {
+    const shotId = sendableShot(chatShot);
+    const full = shotId === null ? null : chatBitmap;
+    if (full) chatBitmap = null;
+    chatShot = afterSend(chatShot);
+    return { shotId, thumb: full ? makeThumb(full) : null };
+  }
+
+  function failAnswer(bubble: Msg | undefined, why: string) {
+    if (bubble) {
+      bubble.error = why;
+      bubble.streaming = false;
+    }
+    asking = false;
+  }
+
+  // One event of a request, for its answer at `idx` in the conversation `convo`.
+  function onSageEvent(event: SageEvent, idx: number, convo: number) {
+    // An event for another chat than the one on screen is dropped; when it
+    // is the running request's, the chat on screen is stale, so reload it.
+    if (event.displayGeneration !== displayGeneration) {
+      if (event.requestId === activeRequestId) void reloadChat();
+      return;
+    }
+    // Ignore output from a superseded request or cleared conversation.
+    if (event.requestId !== activeRequestId || event.conversationId !== convo) return;
+    const bubble = messages[idx];
+    if (!bubble) return;
+    if (event.kind === 'chunk') {
+      bubble.content += event.text ?? '';
+    } else if (event.kind === 'done') {
+      bubble.streaming = false;
+      bubble.complete = true;
+      bubble.completedAt = Date.now();
+      offerCheckedAt = bubble.completedAt;
+      asking = false;
+      if (event.save) saveState = event.save;
+    } else {
+      failAnswer(bubble, event.message ?? 'Unknown error');
+    }
+  }
+
   // Send a question, or a recap of the chat so far; Rust adds the saved chat
   // as its history.
-  async function send(text?: string, opts: { recap?: boolean } = {}) {
-    const isRecap = opts.recap === true;
+  async function send({ text, recap: isRecap = false }: { text?: string; recap?: boolean } = {}) {
     const question = (text ?? prompt).trim();
     if (!question || asking || !canSend || (!isRecap && sendBlocked(chatShot))) return;
 
@@ -624,13 +676,8 @@
     const convo = conversationId;
     activeRequestId = id;
     chatNotice = '';
-    // Only a drawn screenshot goes, never with a recap; its preview becomes
-    // the chip's thumbnail. A recap leaves the held screenshot as it is.
-    const shotId = isRecap ? null : sendableShot(chatShot);
-    const full = shotId === null ? null : chatBitmap;
-    if (full) chatBitmap = null;
-    if (!isRecap) chatShot = afterSend(chatShot);
-    const thumb = full ? makeThumb(full) : null;
+    // A recap leaves the held screenshot as it is.
+    const { shotId, thumb } = isRecap ? { shotId: null, thumb: null } : claimChatShot();
 
     messages = [
       ...messages,
@@ -662,33 +709,9 @@
       });
     };
 
-    const channel = new Channel<SageEvent>();
-    channel.onmessage = (event) => {
-      // An event for another chat than the one on screen is dropped; when it
-      // is the running request's, the chat on screen is stale, so reload it.
-      if (event.displayGeneration !== displayGeneration) {
-        if (event.requestId === activeRequestId) void reloadChat();
-        return;
-      }
-      // Ignore output from a superseded request or cleared conversation.
-      if (event.requestId !== activeRequestId || event.conversationId !== convo) return;
-      const bubble = messages[idx];
-      if (!bubble) return;
-      if (event.kind === 'chunk') {
-        bubble.content += event.text ?? '';
-      } else if (event.kind === 'done') {
-        bubble.streaming = false;
-        bubble.complete = true;
-        bubble.completedAt = Date.now();
-        offerCheckedAt = bubble.completedAt;
-        asking = false;
-        if (event.save) saveState = event.save;
-      } else {
-        bubble.error = event.message ?? 'Unknown error';
-        bubble.streaming = false;
-        asking = false;
-      }
-    };
+    const channel = new Channel<SageEvent>((event) => {
+      onSageEvent(event, idx, convo);
+    });
 
     try {
       // A refused request reports why on the channel, as its one error.
@@ -709,12 +732,7 @@
       // Same guard as the channel handler: a rejection that lands after New chat
       // or a newer Send must not write into the current conversation's bubble.
       if (id !== activeRequestId || convo !== conversationId) return;
-      const bubble = messages[idx];
-      if (bubble) {
-        bubble.error = String(err);
-        bubble.streaming = false;
-      }
-      asking = false;
+      failAnswer(messages[idx], String(err));
     }
   }
 
@@ -754,9 +772,12 @@
   async function linkGame() {
     const shown = game;
     if (!shown) return;
-    const linked = await invoke<GameInfo>('link_game', { hwnd: shown.hwnd, pid: shown.pid }).catch(
-      () => null,
-    );
+    let linked: GameInfo = null;
+    try {
+      linked = await invoke<GameInfo>('link_game', { hwnd: shown.hwnd, pid: shown.pid });
+    } catch {
+      /* the window stays unlinked */
+    }
     // An overlay-status may have replaced the target while the call was in
     // flight: the result applies only to the window it was asked for.
     if (!linked || game?.hwnd !== shown.hwnd || game.pid !== shown.pid) return;
@@ -1145,7 +1166,7 @@
             {#if game?.linked}
               <div class="chips">
                 {#each SUGGESTIONS as s (s)}
-                  <button class="chip" onclick={() => send(s)} type="button">{s}</button>
+                  <button class="chip" onclick={() => send({ text: s })} type="button">{s}</button>
                 {/each}
               </div>
             {/if}
@@ -1201,10 +1222,14 @@
             {/each}
             {#if hintChips}
               <div class="chips">
-                <button class="chip" onclick={() => send(ANOTHER_HINT_TURN)} type="button">
+                <button
+                  class="chip"
+                  onclick={() => send({ text: ANOTHER_HINT_TURN })}
+                  type="button"
+                >
                   Another hint
                 </button>
-                <button class="chip" onclick={() => send(FULL_ANSWER_TURN)} type="button">
+                <button class="chip" onclick={() => send({ text: FULL_ANSWER_TURN })} type="button">
                   Full answer
                 </button>
               </div>
@@ -1215,7 +1240,7 @@
                 {#if recap.chip}
                   <button
                     class="chip"
-                    onclick={() => send(RECAP_QUESTION, { recap: true })}
+                    onclick={() => send({ text: RECAP_QUESTION, recap: true })}
                     type="button"
                   >
                     {RECAP_QUESTION}
@@ -1325,11 +1350,7 @@
               class="text-input"
               disabled={!canSend}
               onkeydown={onKeydown}
-              placeholder={game?.linked
-                ? `Ask Sage about ${game.name || game.exe}…`
-                : game
-                  ? 'Link this window to ask Sage'
-                  : 'No game detected'}
+              placeholder={askPlaceholder}
               bind:value={prompt}
             />
             {#if asking}

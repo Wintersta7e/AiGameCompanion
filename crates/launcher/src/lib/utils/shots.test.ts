@@ -55,7 +55,7 @@ void test('drawn: a stale id changes nothing', () => {
 
 void test('translatePreview: a fetched, shown or sent screenshot is on screen', () => {
   for (const [kind, state] of EVERY_STATE) {
-    const onScreen = kind === 'fetched' || kind === 'shown' || kind === 'sent';
+    const onScreen = ['fetched', 'shown', 'sent'].includes(kind);
     assert.equal(translatePreview(state), onScreen, kind);
   }
 });

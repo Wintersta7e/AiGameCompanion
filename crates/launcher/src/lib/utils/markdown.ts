@@ -33,13 +33,14 @@ const MARKDOWN_MAX_CHARS = 65_536;
 /** A lex slower than this switches its answer to plain text. */
 const MAX_LEX_MS = 50;
 
+const NO_BREAK_SPACE = '\u{A0}';
 const ENTITIES = new Map([
   ['amp', '&'],
   ['lt', '<'],
   ['gt', '>'],
   ['quot', '"'],
   ['#39', "'"],
-  ['nbsp', '\u{A0}'],
+  ['nbsp', NO_BREAK_SPACE],
 ]);
 
 /**
@@ -114,6 +115,13 @@ function blockNodes(token: BlockToken): MdNode[] {
   }
 }
 
+/** An inline `<br>` breaks the line; any other HTML stays literal text. */
+function htmlNode(token: Extract<InlineToken, { type: 'html' }>): MdNode {
+  return !token.block && /^<br\s*\/?>$/iu.test(token.text)
+    ? { kind: 'br' }
+    : { kind: 'text', text: token.text };
+}
+
 function inlineNodes(token: InlineToken, raw: string): MdNode[] {
   switch (token.type) {
     case 'strong':
@@ -135,9 +143,7 @@ function inlineNodes(token: InlineToken, raw: string): MdNode[] {
     case 'checkbox':
       return [{ kind: 'text', text: token.checked ? '[x] ' : '[ ] ' }];
     case 'html':
-      return !token.block && /^<br\s*\/?>$/iu.test(token.text)
-        ? [{ kind: 'br' }]
-        : [{ kind: 'text', text: token.text }];
+      return [htmlNode(token)];
     case 'link':
       return [{ kind: 'link', href: token.href, children: toNodes(token.tokens) }];
     case 'image':
@@ -181,7 +187,7 @@ export function renderMode(
   lexMs: number,
   threw: boolean,
 ): RenderMode {
-  return previous === 'plain' || length > MARKDOWN_MAX_CHARS || threw || lexMs > MAX_LEX_MS
+  return threw || previous === 'plain' || length > MARKDOWN_MAX_CHARS || lexMs > MAX_LEX_MS
     ? 'plain'
     : 'markdown';
 }

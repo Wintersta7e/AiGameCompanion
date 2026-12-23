@@ -5,6 +5,13 @@ import { formatHotkeyStatus, formatInitial, formatLastPlayed, formatPlayTime } f
 const MINUTE = 60_000;
 const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
 
+const CONTROLLER = '\u{1F3AE}';
+const DOUBLE_STRUCK_A = '\u{1D538}';
+const KATAKANA_KA = '\u{30AB}';
+const KATAKANA_ME = '\u{30E1}';
+const CYRILLIC_ZHE = '\u{0416}';
+const CYRILLIC_UK = '\u{0443}\u{043A}';
+
 void test('formatPlayTime: no play time reads 0h', () => {
   assert.equal(formatPlayTime(0), '0h');
 });
@@ -86,7 +93,7 @@ void test('formatHotkeyStatus: names every hotkey that failed', () => {
 });
 
 void test('formatInitial: a leading emoji and space are skipped', () => {
-  assert.equal(formatInitial('\u{1F3AE} Foo'), 'F');
+  assert.equal(formatInitial(`${CONTROLLER} Foo`), 'F');
 });
 
 void test('formatInitial: punctuation and digits', () => {
@@ -95,19 +102,19 @@ void test('formatInitial: punctuation and digits', () => {
 });
 
 void test('formatInitial: a name without ASCII letters keeps its first letter', () => {
-  assert.equal(formatInitial('\u{30AB}\u{30E1}'), '\u{30AB}');
-  assert.equal(formatInitial('\u{0416}\u{0443}\u{043A}'), '\u{0416}');
+  assert.equal(formatInitial(`${KATAKANA_KA}${KATAKANA_ME}`), KATAKANA_KA);
+  assert.equal(formatInitial(`${CYRILLIC_ZHE}${CYRILLIC_UK}`), CYRILLIC_ZHE);
 });
 
 void test('formatInitial: an astral first letter stays one code point', () => {
-  const initial = formatInitial('\u{1D538}lpha');
-  assert.equal(initial, '\u{1D538}');
+  const initial = formatInitial(`${DOUBLE_STRUCK_A}lpha`);
+  assert.equal(initial, DOUBLE_STRUCK_A);
   assert.equal(initial.codePointAt(0), 120120);
   assert.equal(initial.length, 2);
 });
 
 void test('formatInitial: a name of symbols only has no initial', () => {
-  assert.equal(formatInitial('\u{1F3AE}'), '');
+  assert.equal(formatInitial(CONTROLLER), '');
 });
 
 void test('formatInitial: an ASCII name is uppercased', () => {

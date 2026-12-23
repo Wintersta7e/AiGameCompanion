@@ -2,24 +2,24 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dominantAccent, hashHue } from './accent.ts';
 
+const CONTROLLER = '\u{1F3AE}';
+
 type Pixel = readonly [number, number, number];
 
 // A cover's URL holds its pixels as JSON; `null` is an image that fails to load.
-class CoverImage {
+class CoverImage extends EventTarget {
   width = 48;
   height = 1;
   pixels: Pixel[] = [];
-  onload: () => void = () => undefined;
-  onerror: (reason: unknown) => void = () => undefined;
   set src(url: string) {
     const pixels = JSON.parse(url) as Pixel[] | null;
     queueMicrotask(() => {
       if (!pixels) {
-        this.onerror(new Error('the image did not load'));
+        this.dispatchEvent(new Event('error'));
         return;
       }
       this.pixels = pixels;
-      this.onload();
+      this.dispatchEvent(new Event('load'));
     });
   }
 }
@@ -47,6 +47,7 @@ void test('hashHue: a name always gets the same hue', () => {
   assert.equal(hashHue(''), 'oklch(0.74 0.15 0)');
   assert.equal(hashHue('a'), 'oklch(0.74 0.15 97)');
   assert.equal(hashHue('ab'), 'oklch(0.74 0.15 225)');
+  assert.equal(hashHue(CONTROLLER), 'oklch(0.74 0.15 298)');
 });
 
 void test('dominantAccent: the hue of the vivid pixels, the most saturated first', async () => {

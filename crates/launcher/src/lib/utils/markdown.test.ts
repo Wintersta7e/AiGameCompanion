@@ -10,6 +10,8 @@ import {
   type MdNode,
 } from './markdown.ts';
 
+const NO_BREAK_SPACE = '\u{A0}';
+
 /** Every node kind the conversion may produce. */
 const KINDS = [
   'para',
@@ -79,20 +81,12 @@ const textOf = (nodes: MdNode[]): string =>
 
 /** The nodes directly inside `node`. */
 function childrenOf(node: MdNode): MdNode[] {
+  if ('children' in node) return node.children;
   switch (node.kind) {
     case 'list':
       return node.items;
     case 'table':
-      return [...node.header.flat(), ...node.rows.flat(2)];
-    case 'para':
-    case 'heading':
-    case 'item':
-    case 'quote':
-    case 'strong':
-    case 'em':
-    case 'del':
-    case 'link':
-      return node.children;
+      return [node.header, ...node.rows].flatMap((row) => row.flat());
     case 'code':
     case 'rule':
     case 'codeInline':
@@ -158,7 +152,7 @@ void test('toNodes: entities decode once, code spans not at all', () => {
   assert.equal(textOf(paraChildren('1 &lt; 2 &gt; 0')), '1 < 2 > 0');
   assert.equal(textOf(paraChildren('&copy;')), '&copy;');
   assert.equal(textOf(paraChildren('&amp;lt;')), '&lt;');
-  assert.equal(decodeEntities('&amp;lt; &quot;&#39;&nbsp;'), '&lt; "\'\u{A0}');
+  assert.equal(decodeEntities('&amp;lt; &quot;&#39;&nbsp;'), `&lt; "'${NO_BREAK_SPACE}`);
   assert.deepEqual(paraChildren('`a &amp; b`'), [{ kind: 'codeInline', text: 'a &amp; b' }]);
 });
 
@@ -171,9 +165,12 @@ void test('toNodes: headings, tables, quotes and rules', () => {
   const [table] = convert('| a | b |\n|---|---|\n| 1 | 2 |');
   assert.ok(table?.kind === 'table');
   assert.equal(table.header.length, 2);
-  assert.deepEqual(table.header.map(textOf), ['a', 'b']);
   assert.deepEqual(
-    table.rows.map((row) => row.map(textOf)),
+    table.header.map((cell) => textOf(cell)),
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    table.rows.map((row) => row.map((cell) => textOf(cell))),
     [['1', '2']],
   );
   assert.deepEqual(kinds(convert('> q')), ['quote']);
@@ -181,8 +178,11 @@ void test('toNodes: headings, tables, quotes and rules', () => {
 });
 
 void test('toNodes: every fixture converts to the closed set of kinds', (t) => {
-  const outputs = [...FIXTURES.map(convert), toNodes([{ type: 'zzz', raw: 'Q' }])];
-  const nodes = outputs.flatMap(walk);
+  const outputs = [
+    ...FIXTURES.map((fixture) => convert(fixture)),
+    toNodes([{ type: 'zzz', raw: 'Q' }]),
+  ];
+  const nodes = outputs.flatMap((output) => walk(output));
   const unknown = nodes.filter((node) => !KINDS.includes(node.kind)).map((node) => node.kind);
   t.diagnostic(`fixtures ${String(outputs.length)}, nodes ${String(nodes.length)}`);
   assert.deepEqual(unknown, []);

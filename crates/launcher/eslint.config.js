@@ -114,10 +114,10 @@ export default defineConfig([
       'no-alert': 'error',
       'require-unicode-regexp': 'error',
       // Size and nesting caps.
-      complexity: ['error', 20],
+      complexity: ['error', 15],
       'max-depth': ['error', 4],
       'max-nested-callbacks': ['error', 10],
-      'max-lines-per-function': ['error', { max: 100, skipBlankLines: true, skipComments: true }],
+      'max-lines-per-function': ['error', { max: 80, skipBlankLines: true, skipComments: true }],
       // Code that does nothing.
       'no-useless-call': 'error',
       'no-useless-computed-key': 'error',
@@ -149,7 +149,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['*.js', '*.ts', 'scripts/*.ts'],
+    files: ['**/*.js', '**/*.ts', '**/*.svelte'],
     extends: [unicorn.configs.recommended, regexpAsErrors],
     rules: {
       // Rust's Option crosses IPC as null and the DOM returns null, so
@@ -168,9 +168,17 @@ export default defineConfig([
       'unicorn/consistent-boolean-name': 'off',
       'unicorn/single-line-block-comment-style': 'off',
       'unicorn/no-asterisk-prefix-in-documentation-comments': 'off',
-      complexity: ['error', 15],
-      'max-lines-per-function': ['error', { max: 80, skipBlankLines: true, skipComments: true }],
     },
+  },
+  {
+    // Components, and the tests named after them, are PascalCase.
+    files: ['**/*.svelte', 'src/lib/components/*.test.ts'],
+    rules: { 'unicorn/filename-case': ['error', { case: 'pascalCase', checkDirectories: false }] },
+  },
+  {
+    // A component's or store's $state is top-level by design.
+    files: ['**/*.svelte', '**/*.svelte.ts'],
+    rules: { 'unicorn/no-top-level-assignment-in-function': 'off' },
   },
   {
     // Programs with a top-level entry.

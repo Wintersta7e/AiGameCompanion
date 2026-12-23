@@ -11,10 +11,17 @@
  * tainting the canvas, either (a) proxy/cache cover art locally in the Tauri
  * backend and serve via convertFileSrc, or (b) accept the hashed-hue fallback.
  */
+import { on } from 'svelte/events';
+
+/** The UTF-16 unit at `i`: an astral character counts as its two halves. */
+function codeUnit(text: string, i: number): number {
+  const point = text.codePointAt(i) ?? 0;
+  return point > 0xffff ? 0xd800 + ((point - 0x10000) >> 10) : point;
+}
 
 export function hashHue(seed: string): string {
   let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + codeUnit(seed, i)) >>> 0;
   const hue = h % 360;
   // oklch keeps lightness/chroma constant across games -> harmonious palette
   return `oklch(0.74 0.15 ${hue})`;
@@ -24,10 +31,12 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => {
+    on(img, 'load', () => {
       resolve(img);
-    };
-    img.onerror = reject;
+    });
+    on(img, 'error', () => {
+      reject(new Error('the image did not load'));
+    });
     img.src = src;
   });
 }
@@ -43,7 +52,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
     s = 0;
   if (max !== min) {
     const d = max - min;
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    s = d / (l > 0.5 ? 2 - max - min : max + min);
     switch (max) {
       case r:
         h = (g - b) / d + (g < b ? 6 : 0);
@@ -84,13 +93,12 @@ export async function dominantAccent(src: string): Promise<string> {
       min = Math.min(R, G, B);
     const sat = max === 0 ? 0 : (max - min) / max;
     const lum = (max + min) / 2;
-    if (sat > 0.22 && lum > 38 && lum < 232) {
-      const wt = sat * sat; // favour the most saturated pixels
-      r += R * wt;
-      g += G * wt;
-      b += B * wt;
-      n += wt;
-    }
+    if (sat <= 0.22 || lum <= 38 || lum >= 232) continue;
+    const wt = sat * sat; // favour the most saturated pixels
+    r += R * wt;
+    g += G * wt;
+    b += B * wt;
+    n += wt;
   }
   if (n === 0) throw new Error('no vibrant pixels');
   const [hue] = rgbToHsl(r / n, g / n, b / n);

@@ -16,7 +16,7 @@ const scope = globalThis as unknown as Record<string, unknown>;
 const dom = window as unknown as Record<string, unknown>;
 const replaced = new Set(['Event', 'EventTarget', 'CustomEvent', 'navigator']);
 for (const name of Object.getOwnPropertyNames(window)) {
-  if (name in scope && !replaced.has(name)) continue;
+  if (Object.hasOwn(scope, name) && !replaced.has(name)) continue;
   try {
     scope[name] = dom[name];
   } catch {
@@ -33,13 +33,15 @@ const svelte = await import('svelte');
 /** Answers one IPC command; a returned promise is the command's pending reply. */
 export type CommandHandler = (cmd: string, args: Record<string, unknown>) => unknown;
 
-let handler: CommandHandler = (cmd) => Promise.reject(new Error(`no mock for ${cmd}`));
-mockIPC((cmd, args) => handler(cmd, (args ?? {}) as Record<string, unknown>), {
+const backend: { answer: CommandHandler } = {
+  answer: (cmd) => Promise.reject(new Error(`no mock for ${cmd}`)),
+};
+mockIPC((cmd, args = {}) => backend.answer(cmd, args as Record<string, unknown>), {
   shouldMockEvents: true,
 });
 
 export function answerCommands(next: CommandHandler): void {
-  handler = next;
+  backend.answer = next;
 }
 
 /** Sends a backend event to the mounted component's listeners. */

@@ -103,14 +103,16 @@ export function setProvider(p: Provider): void {
   provider = p;
   providerChosen = true;
   pick.picked(p);
-  void invoke('set_active_provider', { provider: p }).then(
-    () => {
-      pick.saved();
-    },
-    () => {
-      /* selection still applies for this session */
-    },
-  );
+  void saveProvider(p);
+}
+
+async function saveProvider(p: Provider): Promise<void> {
+  try {
+    await invoke('set_active_provider', { provider: p });
+    pick.saved();
+  } catch {
+    /* selection still applies for this session */
+  }
 }
 
 /**

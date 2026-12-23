@@ -3,17 +3,19 @@ import { test } from 'node:test';
 import { answerCommands, mountComponent, settle, window } from '../test-support/mount.ts';
 
 const available = { gemini: false, claude: true, openai: false };
-let savedProvider = '';
-let failedHotkeys: string[] = [];
+const backend: { savedProvider: string; failedHotkeys: string[] } = {
+  savedProvider: '',
+  failedHotkeys: [],
+};
 const picks: unknown[] = [];
 answerCommands((cmd, args) => {
   switch (cmd) {
     case 'available_providers':
       return { ...available, gemini_model: 'm', claude_model: 'c', openai_model: '' };
     case 'get_settings':
-      return { active_provider: savedProvider };
+      return { active_provider: backend.savedProvider };
     case 'hotkey_status':
-      return failedHotkeys;
+      return backend.failedHotkeys;
     case 'set_active_provider':
       picks.push(args['provider']);
       return Promise.reject(new Error('the library is read-only'));
@@ -27,10 +29,10 @@ answerCommands((cmd, args) => {
 const store = (await import(
   new URL('../stores/companion.svelte.ts', import.meta.url).href
 )) as typeof import('../stores/companion.svelte.ts');
-let settingsOpened = 0;
+const opened = { settings: 0 };
 const bar = await mountComponent(new URL('TopBar.svelte', import.meta.url), {
   onOpenSettings: () => {
-    settingsOpened += 1;
+    opened.settings += 1;
   },
 });
 await store.loadProvider();
@@ -54,7 +56,7 @@ void test('TopBar: with nothing chosen the first provider that can answer shows,
 });
 
 void test('TopBar: a saved provider that cannot answer stays the choice', async () => {
-  savedProvider = 'openai';
+  backend.savedProvider = 'openai';
   await store.loadProvider();
   await settle();
   assert.deepEqual(pressed(), ['OpenAI'], 'the choice moved to another provider');
@@ -70,7 +72,7 @@ void test('TopBar: a pick that could not be saved still holds', async () => {
 
 void test('TopBar: the gear opens Settings', async () => {
   await click(bar.target.querySelector('[aria-label="Settings"]'));
-  assert.equal(settingsOpened, 1);
+  assert.equal(opened.settings, 1);
 });
 
 void test('StatusBar: names the failed hotkeys, the version and the number of games', async () => {
@@ -79,7 +81,7 @@ void test('StatusBar: names the failed hotkeys, the version and the number of ga
   assert.match(ready.target.textContent, /Hotkeys ready\s+1 game\s+Sage v9\.8\.7/u);
   await ready.unmount();
 
-  failedHotkeys = ['Ctrl+Shift+T'];
+  backend.failedHotkeys = ['Ctrl+Shift+T'];
   const failed = await mountComponent(url, { gameCount: 2 });
   assert.match(failed.target.textContent, /Ctrl\+Shift\+T unavailable.*2 games/su);
   await failed.unmount();
