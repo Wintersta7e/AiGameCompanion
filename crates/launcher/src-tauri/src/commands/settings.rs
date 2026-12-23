@@ -47,10 +47,10 @@ pub(crate) fn state_health(state: State<'_, AppState>) -> StateHealth {
     clippy::needless_pass_by_value,
     reason = "a Tauri command receives its arguments by value"
 )]
-pub(crate) fn update_settings(
+pub(crate) fn update_settings<R: tauri::Runtime>(
     settings: LauncherSettings,
     state: State<'_, AppState>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<(), String> {
     // Refuse before the autostart entry changes: `save()` would fail anyway in
     // read-only mode, but only after the OS entry had been rewritten.
@@ -187,7 +187,7 @@ pub(crate) fn checked_link(raw: &str) -> Result<tauri::Url, &'static str> {
     clippy::needless_pass_by_value,
     reason = "a Tauri command receives its arguments by value"
 )]
-pub(crate) fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+pub(crate) fn open_url<R: tauri::Runtime>(app: AppHandle<R>, url: String) -> Result<(), String> {
     let checked = checked_link(&url).map_err(|reason| {
         tracing::warn!("Link not opened: {reason}");
         reason.to_owned()
@@ -221,6 +221,7 @@ pub(crate) fn open_config_folder(app: AppHandle) -> Result<(), String> {
 mod tests {
     use super::{checked_link, merge_settings};
     use crate::models::LauncherSettings;
+    use tauri::Manager as _;
 
     #[test]
     fn checked_link_table() {
@@ -253,6 +254,8 @@ mod tests {
             "data:,x",
             "file:///C:/x",
             "https://user:pw@example.com/",
+            "https://user@example.com/",
+            "https://:pw@example.com/",
             "https://127.0.0.1/",
             "https://127.1/",
             "https://0x7f.1/",
@@ -292,7 +295,7 @@ mod tests {
             "rejected {} rows; {old_check_passed} are https:// rows the old prefix check accepted",
             rejected.len()
         );
-        assert_eq!(old_check_passed, 11);
+        assert_eq!(old_check_passed, 13);
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -425,6 +428,69 @@ mod tests {
             "a repeated write is refused"
         );
         remove(&path);
+    }
+
+    /// Save is refused before anything changes, in memory, in the file or in
+    /// the autostart entry: the mock app has no autostart, so reaching it panics.
+    #[test]
+    fn a_refused_save_changes_nothing() {
+        for (label, read_only, model) in [
+            ("save_read_only", true, "gemini-x"),
+            ("save_bad_model", false, "../x"),
+        ] {
+            let path = temp_state_path(label);
+            if read_only {
+                std::fs::create_dir(&path).unwrap();
+            }
+            let app = tauri::test::mock_app();
+            app.manage(crate::state::AppState::load(path.clone()));
+            let state = app.state::<crate::state::AppState>();
+            let before = state.launcher.lock().settings.clone();
+            let incoming = LauncherSettings {
+                scan_on_startup: !before.scan_on_startup,
+                gemini_model: model.to_owned(),
+                save_chats: !before.save_chats,
+                ..before.clone()
+            };
+
+            let refused = super::update_settings(incoming, app.state(), app.handle().clone());
+            println!("{label}: {refused:?}");
+            assert!(refused.is_err(), "{label}: saved");
+            if read_only {
+                assert_eq!(refused.err().as_deref(), state.load_error(), "{label}");
+            }
+            let after = state.launcher.lock().settings.clone();
+            assert_eq!(
+                serde_json::to_value(after).unwrap(),
+                serde_json::to_value(before).unwrap(),
+                "{label}: a refused save changed the settings"
+            );
+            assert!(!path.is_file(), "{label}: a refused save wrote the file");
+            remove(&path);
+        }
+    }
+
+    /// `open_url` opens nothing `checked_link` refuses and says why, without
+    /// the link: the mock app has no opener, so reaching it panics.
+    #[test]
+    fn a_refused_link_is_not_opened() {
+        let app = tauri::test::mock_app();
+        for link in [
+            "file:///C:/secret.txt",
+            "http://example.com/secret",
+            "https://127.0.0.1/secret",
+            "https://user:secret@example.com/",
+            "secret",
+        ] {
+            let refused = super::open_url(app.handle().clone(), link.to_owned());
+            println!("{link}: {refused:?}");
+            assert_eq!(
+                refused,
+                checked_link(link).map(|_| ()).map_err(str::to_owned),
+                "{link}"
+            );
+            assert!(refused.is_err_and(|reason| !reason.contains("secret")));
+        }
     }
 
     /// The overlay is told the saved chats changed exactly when Save turns

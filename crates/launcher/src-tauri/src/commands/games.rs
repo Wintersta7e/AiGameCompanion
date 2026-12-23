@@ -98,7 +98,10 @@ fn store_scan<R: tauri::Runtime>(app: &tauri::AppHandle<R>, outcome: ScanOutcome
 }
 
 #[tauri::command]
-pub(crate) async fn launch_game(game_id: String, app: tauri::AppHandle) -> Result<String, String> {
+pub(crate) async fn launch_game<R: tauri::Runtime>(
+    game_id: String,
+    app: tauri::AppHandle<R>,
+) -> Result<String, String> {
     let token = crate::process_watch::reserve(&app.state::<AppState>(), &game_id)?;
 
     match do_launch(&app, &game_id, token) {
@@ -114,7 +117,11 @@ pub(crate) async fn launch_game(game_id: String, app: tauri::AppHandle) -> Resul
 /// Launch the game and attach the playtime watcher. The caller has already
 /// reserved `game_id` as the launch `token`; on `Err` the caller releases it,
 /// and on the no-watcher path this releases it after emitting a terminal event.
-fn do_launch(app: &tauri::AppHandle, game_id: &str, token: u64) -> Result<(), String> {
+fn do_launch<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    game_id: &str,
+    token: u64,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
 
     let game = {
@@ -143,25 +150,34 @@ fn do_launch(app: &tauri::AppHandle, game_id: &str, token: u64) -> Result<(), St
         }
     } else {
         // For non-Steam games, launch via exe_path directly
-        if let Some(exe_path) = &game.exe_path {
-            let path = std::path::Path::new(exe_path);
-            // Validate the exe path exists and has an .exe extension
-            if !path.exists() {
-                return Err(format!("Executable not found: {exe_path}"));
-            }
-            if path.extension().and_then(|e| e.to_str()) != Some("exe") {
-                return Err(format!("Invalid executable: {exe_path}"));
-            }
-            app.opener()
-                .open_path(exe_path, None::<&str>)
-                .map_err(|e| format!("Failed to launch: {e}"))?;
-        } else {
-            return Err(format!("No executable path for game: {}", game.name));
-        }
+        let exe_path = stored_exe(&game)?;
+        app.opener()
+            .open_path(exe_path, None::<&str>)
+            .map_err(|e| format!("Failed to launch: {e}"))?;
     }
 
     after_start(app, &game, token);
     Ok(())
+}
+
+/// The executable a game from outside Steam is launched by, or why it cannot
+/// be: the file must exist and be an `.exe`.
+fn stored_exe(game: &Game) -> Result<&str, String> {
+    let exe_path = game
+        .exe_path
+        .as_deref()
+        .ok_or_else(|| format!("No executable path for game: {}", game.name))?;
+    let path = std::path::Path::new(exe_path);
+    if !path.exists() {
+        return Err(format!("Executable not found: {exe_path}"));
+    }
+    let is_exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return Err(format!("Invalid executable: {exe_path}"));
+    }
+    Ok(exe_path)
 }
 
 /// The game `game` was started as the launch `token`: record the launch, then
@@ -508,6 +524,192 @@ mod event_order_tests {
             "the page reloads before the last played time is set"
         );
         assert!(app.state::<AppState>().active_sessions.lock().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod launch_refusal_tests {
+    use tauri::Manager as _;
+
+    use super::{launch_game, stored_exe};
+    use crate::models::Game;
+    use crate::process_watch::Session;
+    use crate::state::AppState;
+
+    /// A mock app whose library is `games`. It has no opener, so a launch that
+    /// got past its refusals would panic, not start anything.
+    pub(super) fn library(
+        dir: &std::path::Path,
+        games: &serde_json::Value,
+    ) -> tauri::App<impl tauri::Runtime> {
+        let path = dir.join("launcher-state.json");
+        let text = serde_json::json!({ "games": games, "settings": {} }).to_string();
+        std::fs::write(&path, text).unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(AppState::load(path));
+        app
+    }
+
+    pub(super) fn fresh_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aigc_launch_refusal_{}_{label}",
+            std::process::id()
+        ));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Each refusal says why, leaves the game free to be launched again and
+    /// does not count as a launch.
+    #[test]
+    fn a_refused_launch_can_be_tried_again() {
+        let dir = fresh_dir("again");
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, "").unwrap();
+        let missing = dir.join("missing.exe");
+        let games = serde_json::json!([
+            { "id": "no-app-id", "name": "One", "source": "steam" },
+            { "id": "empty-app-id", "name": "Two", "source": "steam", "source_id": "" },
+            { "id": "odd-app-id", "name": "Three", "source": "steam", "source_id": "1/x" },
+            { "id": "no-exe", "name": "Four", "source": "manual" },
+            { "id": "missing-exe", "name": "Five", "source": "manual", "exe_path": missing },
+            { "id": "not-an-exe", "name": "Six", "source": "manual", "exe_path": notes },
+        ]);
+        let app = library(&dir, &games);
+        for (id, reason) in [
+            ("unknown", "Game not found: unknown".to_owned()),
+            ("no-app-id", "Missing Steam app ID for game: One".to_owned()),
+            ("empty-app-id", "Invalid source_id: ".to_owned()),
+            ("odd-app-id", "Invalid source_id: 1/x".to_owned()),
+            ("no-exe", "No executable path for game: Four".to_owned()),
+            (
+                "missing-exe",
+                format!("Executable not found: {}", missing.display()),
+            ),
+            (
+                "not-an-exe",
+                format!("Invalid executable: {}", notes.display()),
+            ),
+        ] {
+            let launched =
+                tauri::async_runtime::block_on(launch_game(id.to_owned(), app.handle().clone()));
+            assert_eq!(launched, Err(reason), "{id}");
+            let state = app.state::<AppState>();
+            assert!(
+                state.active_sessions.lock().is_empty(),
+                "{id}: still counted as launching"
+            );
+            let played = state
+                .launcher
+                .lock()
+                .games
+                .iter()
+                .any(|g| g.last_played.is_some());
+            assert!(!played, "{id}: a refused launch counted as played");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Windows does not care about the case of a file name, so neither may the
+    /// check that a game's file is a program.
+    #[test]
+    fn an_exe_named_in_capitals_can_be_launched() {
+        let dir = fresh_dir("capitals");
+        for (name, program) in [
+            ("one.exe", true),
+            ("TWO.EXE", true),
+            ("exe", false),
+            ("three.exe.txt", false),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, "").unwrap();
+            let game = Game {
+                exe_path: Some(path.display().to_string()),
+                ..Game::default()
+            };
+            let exe = stored_exe(&game);
+            println!(
+                "{name}: {}",
+                if exe.is_ok() { "a program" } else { "refused" }
+            );
+            assert_eq!(exe.is_ok(), program, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A second launch of a running game leaves its session, and so the play
+    /// time it will book, alone.
+    #[test]
+    fn a_running_game_is_not_launched_again() {
+        let dir = fresh_dir("running");
+        let games = serde_json::json!([{ "id": "g1", "name": "Foo", "source": "manual" }]);
+        let app = library(&dir, &games);
+        let state = app.state::<AppState>();
+        state
+            .active_sessions
+            .lock()
+            .insert("g1".to_owned(), Session::running());
+
+        let launched =
+            tauri::async_runtime::block_on(launch_game("g1".to_owned(), app.handle().clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(launched, Err("This game is already running".to_owned()));
+        assert!(
+            state.active_sessions.lock().contains_key("g1"),
+            "the running session was dropped"
+        );
+    }
+}
+
+#[cfg(test)]
+mod found_program_tests {
+    use super::after_start;
+    use super::launch_refusal_tests::{fresh_dir, library};
+    use crate::state::AppState;
+    use tauri::Manager as _;
+
+    /// The program found when a game is launched is remembered for that game,
+    /// and no other game is pointed at it.
+    #[test]
+    fn the_program_found_at_launch_is_kept_for_its_game() {
+        let dir = fresh_dir("found");
+        let folder = dir.join("two");
+        std::fs::create_dir(&folder).unwrap();
+        // No process has this name, so the watcher finds nothing to watch.
+        let program = folder.join("aigc_found_program_test.exe");
+        std::fs::write(&program, "x").unwrap();
+        let games = serde_json::json!([
+            { "id": "g1", "name": "One", "source": "manual" },
+            { "id": "g2", "name": "Two", "source": "manual", "install_dir": folder },
+        ]);
+        let app = library(&dir, &games);
+        let state = app.state::<AppState>();
+        let launched = state.launcher.lock().games[1].clone();
+        let token = crate::process_watch::reserve(&state, "g2").unwrap();
+
+        after_start(app.handle(), &launched, token);
+        // The watcher sees its launch gone and stops.
+        crate::process_watch::release(&state, "g2", token);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let programs: Vec<_> = state
+            .launcher
+            .lock()
+            .games
+            .iter()
+            .map(|g| (g.exe_name.clone(), g.exe_path.clone()))
+            .collect();
+        assert_eq!(
+            programs,
+            [
+                (String::new(), None),
+                (
+                    "aigc_found_program_test.exe".to_owned(),
+                    Some(program.display().to_string())
+                ),
+            ]
+        );
     }
 }
 

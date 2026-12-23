@@ -346,9 +346,9 @@ const conditionCases: readonly Case[] = [
   },
 ];
 
-// The five jobs that never gate a merge: two beta canaries and the freshness
-// report run weekly or by hand; the coverage job runs on every event; the
-// cache prune job runs on main after the jobs that save caches.
+// The five jobs that never gate a merge: two beta canaries, the freshness and
+// the Scorecard report run weekly or by hand; the cache prune job runs on main
+// after the jobs that save caches. The coverage job beside them does gate.
 const WEEKLY = "'23 3 * * 0'";
 const DAILY = "'23 3 * * 1-6'";
 const ifLine = (cron: string): string =>
@@ -395,6 +395,9 @@ const withActionsRead = swap(
   SCORECARD_PERMS,
 );
 
+const NEEDS =
+  '    needs: [rust, rust-host, frontend, release-audit, supply-chain, workflows, secrets]\n';
+const FULL_NEEDS = swap(NEEDS, 'secrets]', 'secrets, coverage]');
 const fullCi = (
   linux = CANARY_LINUX,
   windows = CANARY_WINDOWS,
@@ -404,7 +407,7 @@ const fullCi = (
   scorecard = scorecardJob(),
 ): string =>
   swap(
-    CLEAN_CI,
+    swap(CLEAN_CI, NEEDS, coverage === '' ? NEEDS : FULL_NEEDS),
     '  aggregate:\n',
     `${linux}${windows}${freshness}${coverage}${prune}${scorecard}  aggregate:\n`,
   );
@@ -414,7 +417,7 @@ const FULL_LIST = swap(
   'rows\t7\n',
   [
     row('vite build', 'rust,coverage', 'both', 'node node_modules/vite/bin/vite.js build'),
-    row('coverage report', 'coverage', 'non-blocking', 'cargo llvm-cov --workspace --locked'),
+    row('coverage report', 'coverage', 'ci-only', 'cargo llvm-cov --workspace --locked'),
     row('freshness report', 'freshness', 'non-blocking', 'node scripts/freshness.ts'),
     row('cache prune', 'cache-prune', 'non-blocking', 'node scripts/cache-prune.ts --delete'),
     row('scorecard self-test', 'scorecard,workflows', 'both', 'node scripts/s.selftest.ts'),
@@ -422,8 +425,6 @@ const FULL_LIST = swap(
     'rows\t13\n',
   ].join('\n'),
 );
-const NEEDS =
-  '    needs: [rust, rust-host, frontend, release-audit, supply-chain, workflows, secrets]\n';
 const full = (
   name: string,
   text: string,
@@ -479,10 +480,10 @@ const nonBlockingCases: readonly Case[] = [
     fullCi(undefined, undefined, freshnessJob(OPEN_WRAPPER)),
     ['job if'],
   ),
-  full('the six non-blocking jobs pass', fullCi(), [], { counts: 'non-blocking jobs 6' }),
+  full('the five non-blocking jobs pass', fullCi(), [], { counts: 'non-blocking jobs 5' }),
   full(
     'the aggregate needing scorecard',
-    swap(fullCi(), NEEDS, swap(NEEDS, 'secrets]', 'secrets, scorecard]')),
+    swap(fullCi(), FULL_NEEDS, swap(FULL_NEEDS, 'secrets,', 'secrets, scorecard,')),
     ['aggregate'],
   ),
   full(
@@ -533,14 +534,16 @@ const nonBlockingCases: readonly Case[] = [
   ),
   full(
     'the aggregate needing canary-linux',
-    swap(fullCi(), NEEDS, swap(NEEDS, 'secrets]', 'secrets, canary-linux]')),
+    swap(fullCi(), FULL_NEEDS, swap(FULL_NEEDS, 'secrets,', 'secrets, canary-linux,')),
     ['aggregate'],
   ),
-  full(
-    'the aggregate needing coverage',
-    swap(fullCi(), NEEDS, swap(NEEDS, 'secrets]', 'secrets, coverage]')),
-    ['aggregate'],
-  ),
+  full('the aggregate needing coverage', fullCi(), [], { counts: 'needs 8' }),
+  full('the aggregate not needing coverage', swap(fullCi(), FULL_NEEDS, NEEDS), ['aggregate'], {
+    message: 'missing coverage,',
+  }),
+  full('a coverage row that never fails its job', fullCi(), ['non-blocking'], {
+    list: swap(FULL_LIST, 'coverage\tci-only', 'coverage\tnon-blocking'),
+  }),
   full('freshness without an if', fullCi(undefined, undefined, freshnessJob('')), ['job if']),
   full('a canary whose if names the daily cron line', fullCi(undefined, DAILY_CANARY), ['job if']),
   full('a canary whose if names a cron absent from on.schedule', fullCi(UNLISTED_CANARY), [
@@ -602,8 +605,8 @@ const nonBlockingCases: readonly Case[] = [
       ),
     },
   ),
-  // The Windows Rust job's one call moves to coverage: coverage has two callers,
-  // one of them needed, and rust keeps only its canary.
+  // The Windows Rust job's one call moves to coverage: coverage has two blocking
+  // callers, and rust keeps only its canary.
   full(
     'the coverage tag also called by the Windows Rust job',
     swap(
@@ -611,7 +614,7 @@ const nonBlockingCases: readonly Case[] = [
       job('rust', 'Windows rows', 'windows-2025-vs2026', 'rust'),
       job('rust', 'Windows rows', 'windows-2025-vs2026', 'coverage'),
     ),
-    ['tag callers', 'non-blocking'],
+    ['tag callers'],
   ),
   full(
     'the coverage tag in the table with no caller',
@@ -644,7 +647,7 @@ const nonBlockingCases: readonly Case[] = [
   ),
   full(
     'the aggregate needing cache-prune',
-    swap(fullCi(), NEEDS, swap(NEEDS, 'secrets]', 'secrets, cache-prune]')),
+    swap(fullCi(), FULL_NEEDS, swap(FULL_NEEDS, 'secrets,', 'secrets, cache-prune,')),
     ['aggregate'],
   ),
   full(
@@ -810,9 +813,9 @@ const constantCases = (): (string | null)[] => [
     ? null
     : 'the required job names are not the two the branch rules require',
   NON_BLOCKING_JOBS.join('|') ===
-  ['canary-linux', 'canary-windows', 'freshness', 'coverage', 'cache-prune', 'scorecard'].join('|')
+  ['canary-linux', 'canary-windows', 'freshness', 'cache-prune', 'scorecard'].join('|')
     ? null
-    : 'the non-blocking job list is not the four scheduled or measure-only jobs, the cache prune and the Scorecard report',
+    : 'the non-blocking job list is not the two canaries, the freshness report, the cache prune and the Scorecard report',
 ];
 
 const WORKFLOWS_JOB = job('workflows', 'Workflow rows', 'ubuntu-24.04', 'workflows');

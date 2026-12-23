@@ -13,7 +13,7 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --test --test-reporter=tap 'src/**/*.test.ts'"
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-include='src/**/*.svelte' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-exclude='src/lib/test-support/**' --test-reporter=tap --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=node_modules/.test-coverage.lcov 'src/**/*.test.ts'"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

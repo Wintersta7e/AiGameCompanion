@@ -1,3 +1,7 @@
+App: a healthy library is scanned at start only when the setting asks for it run
+App: a library that could not be read is shown, never scanned over run
+App: the saved provider shows from the start and follows a choice made elsewhere run
+App: with no answer about the library the stored games load and no scan starts run
 DetailPanel: a game still launching can be launched again from its button run
 GameList: a failed scan says why, and the next good one brings the list back run
 GameList: an empty library offers a scan, and the found games are listed run
@@ -7,10 +11,14 @@ Markdown: only a click on an https link of a finished answer opens it run
 Overlay: New chat clears the chat on screen, or says why it could not run
 Overlay: Quick ask stages its question only into an empty field run
 Overlay: Stop cancels the request and later text is dropped run
+Overlay: a chat that cannot be loaded shows as none until the next show run
 Overlay: a chip sends its own text and keeps the typed draft run
 Overlay: a drawn screenshot goes with one question only run
 Overlay: a failed answer shows why and offers nothing to copy run
+Overlay: a link that fails leaves the window unlinked and can be tried again run
 Overlay: a question goes to the provider picked in the list run
+Overlay: a question the backend never took says why, and the next one goes run
+Overlay: a recap sends no screenshot and keeps the held one for the next question run
 Overlay: a show over another game keeps no earlier translation run
 Overlay: a translation that lands after a newer screenshot is not shown under it run
 Overlay: an answer for a chat no longer on screen is not shown run
@@ -18,6 +26,7 @@ Overlay: an earlier translation is not shown under a newer screenshot run
 Overlay: hints first goes with each question and offers its follow-ups run
 Overlay: nothing is sent about a window until it is linked run
 Overlay: the path of the game on screen can be read in full on hover run
+Overlay: the question field says which game it is about, or what is missing run
 Overlay: the translate hotkey focuses Translate and asks for its focus ring run
 Overlay: turning saving on while an answer streams keeps the answer on screen run
 SettingsModal: a key save that fails keeps the modal open with its error run
@@ -27,9 +36,13 @@ TopBar: a pick that could not be saved still holds run
 TopBar: a saved provider that cannot answer stays the choice run
 TopBar: the gear opens Settings run
 TopBar: with nothing chosen the first provider that can answer shows, unsaved run
+accent store: a cover that arrives late does not color another game run
+accent store: a cover that cannot be read leaves the color of the name run
+accent store: a game starts with the color of its name and takes its cover color run
 afterSend: a shown shot becomes sent, anything else stays run
 chatNoticeText: a chat kept as a copy says what was left out and that a copy was kept run
 chatViewAction: a view replaces the chat only when its generation changed run
+companion store: a saved pick gives way to a later choice made in the overlay run
 dominantAccent: fails when the cover has no vivid pixel or cannot be read run
 dominantAccent: the hue of the vivid pixels, the most saturated first run
 drawn: a stale id changes nothing run

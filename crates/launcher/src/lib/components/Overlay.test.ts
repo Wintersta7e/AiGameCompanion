@@ -7,6 +7,7 @@ import {
   mountComponent,
   settle,
   window,
+  type CommandHandler,
 } from '../test-support/mount.ts';
 
 // The overlay draws each held screenshot on a canvas; happy-dom has neither.
@@ -29,9 +30,15 @@ const asked: Asked[] = [];
 // The other commands the page sent, in order.
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 const lastCall = (cmd: string) => calls.findLast((call) => call.cmd === cmd)?.args;
-const backend: { clearRefusal: string | null; chatView: Record<string, unknown> } = {
+const backend: {
+  clearRefusal: string | null;
+  failing: Set<string>;
+  chatView: Record<string, unknown>;
+} = {
   // Why the next `clear_chat` is refused; null to clear the chat.
   clearRefusal: null,
+  // The commands whose call itself fails, as when the backend does not answer.
+  failing: new Set(),
   // What `load_chat` returns: the chat on screen, as the backend shows it.
   chatView: { displayGeneration: 1, exchanges: [], save: { state: 'on' }, notice: null },
 };
@@ -41,8 +48,7 @@ const translations: {
   answer: (text: string, cutShort?: string) => void;
 }[] = [];
 
-answerCommands((cmd, args) => {
-  calls.push({ cmd, args });
+const answer: CommandHandler = (cmd, args) => {
   switch (cmd) {
     case 'get_settings':
       return { active_provider: 'gemini', hints_first: false, save_chats: true };
@@ -109,6 +115,12 @@ answerCommands((cmd, args) => {
     default:
       return Promise.reject(new Error(`no mock for ${cmd}`));
   }
+};
+answerCommands((cmd, args) => {
+  calls.push({ cmd, args });
+  return backend.failing.has(cmd)
+    ? Promise.reject(new Error(`${cmd} did not answer`))
+    : answer(cmd, args);
 });
 
 const shownGame = {
@@ -497,4 +509,97 @@ void test('Overlay: the path of the game on screen can be read in full on hover'
   const path = overlay.target.querySelector<HTMLElement>('.game-exe');
   assert.equal(path?.textContent, exe);
   assert.equal(path.title, exe);
+});
+
+void test('Overlay: the question field says which game it is about, or what is missing', async () => {
+  await emitEvent('target-window-closed', null);
+  assert.equal(input().placeholder, 'No game detected');
+  assert.equal(input().disabled, true);
+
+  await emitEvent('overlay-status', { ...shownGame, linked: false });
+  assert.equal(input().placeholder, 'Link this window to ask Sage');
+
+  await emitEvent('overlay-status', { ...shownGame, linked: true });
+  assert.match(input().placeholder, /^Ask Sage about Third Game/u);
+
+  // A window without a name is called by its program.
+  await emitEvent('overlay-status', { ...shownGame, exe: 'third.exe', name: '', linked: true });
+  assert.match(input().placeholder, /^Ask Sage about third\.exe/u);
+});
+
+void test('Overlay: a recap sends no screenshot and keeps the held one for the next question', async () => {
+  backend.chatView = {
+    displayGeneration: 30,
+    exchanges: [
+      {
+        savedAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+        question: 'An old question',
+        answer: 'AN OLD ANSWER',
+        provider: 'gemini',
+        model: 'm',
+        screenshot: false,
+      },
+    ],
+    save: { state: 'on' },
+    notice: null,
+  };
+  await emitEvent('overlay-status', { ...shownGame, linked: true });
+  await click(labelled('Take screenshot'));
+  const before = asked.length;
+  await click(chip('Where was I?'));
+  assert.equal(asked.length, before + 1, 'the recap was not sent');
+  const recap = asked.at(-1)?.args;
+  assert.equal(recap?.['question'], 'Where was I?');
+  assert.equal(recap['recap'], true);
+  assert.equal(recap['shotId'], null, 'the recap took the screenshot');
+  await finishAnswer();
+
+  const next = await ask('And what is this?');
+  assert.equal(next.args['recap'], false);
+  assert.equal(next.args['shotId'], 50, 'the held screenshot is gone');
+  next.finish();
+  await settle();
+});
+
+void test('Overlay: a question the backend never took says why, and the next one goes', async () => {
+  backend.failing.add('ask_sage');
+  await type('Is anyone there?');
+  await enter();
+  assert.match(lastAnswer(), /\[error\].*ask_sage did not answer/u);
+  assert.ok(labelled('Send'), 'the panel still waits for the answer');
+
+  backend.failing.delete('ask_sage');
+  const request = await ask('And now?');
+  request.send({ kind: 'chunk', text: 'HERE AGAIN' });
+  request.finish();
+  await settle();
+  assert.match(lastAnswer(), /HERE AGAIN/u);
+});
+
+void test('Overlay: a chat that cannot be loaded shows as none until the next show', async () => {
+  assert.match(shown(), /HERE AGAIN/u);
+  backend.failing.add('load_chat');
+  await emitEvent('overlay-status', { ...shownGame, hwnd: 31, linked: true });
+  assert.doesNotMatch(shown(), /HERE AGAIN/u, "another window's chat is still shown");
+  assert.equal(input().disabled, true, 'a question can be asked in a chat that is not there');
+
+  backend.failing.delete('load_chat');
+  await emitEvent('overlay-status', { ...shownGame, hwnd: 31, linked: true });
+  assert.match(shown(), /AN OLD ANSWER/u);
+  const request = await ask('Back?');
+  request.finish();
+  await settle();
+});
+
+void test('Overlay: a link that fails leaves the window unlinked and can be tried again', async () => {
+  await emitEvent('overlay-status', { ...shownGame, linked: false });
+  backend.failing.add('link_game');
+  await click(labelled('Link third.exe'));
+  assert.equal(input().disabled, true, 'a window that is not linked takes questions');
+  assert.equal(input().placeholder, 'Link this window to ask Sage');
+
+  backend.failing.delete('link_game');
+  await click(labelled('Link third.exe'));
+  assert.equal(labelled('Link third.exe'), undefined);
+  assert.equal(input().disabled, false);
 });

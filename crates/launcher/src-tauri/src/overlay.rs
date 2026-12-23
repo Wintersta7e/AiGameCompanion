@@ -74,6 +74,14 @@ pub(crate) struct OverlayState {
     shown: parking_lot::Mutex<Option<Shown>>,
 }
 
+#[cfg(test)]
+impl OverlayState {
+    /// The stored target, for a test to set: only this file touches the slot.
+    pub(crate) fn target(&self) -> parking_lot::MutexGuard<'_, Option<GameInfo>> {
+        self.game.lock()
+    }
+}
+
 /// The rect a show placed the panel against, and the rect it read back.
 #[derive(Clone, Copy, Debug)]
 struct Shown {
@@ -744,13 +752,13 @@ pub(crate) fn live_game<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<GameInf
 
 /// The stored target as it is, not checked to be alive: only to tell why a
 /// checked read found none.
-pub(crate) fn stored_game(app: &AppHandle) -> Option<GameInfo> {
+pub(crate) fn stored_game<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<GameInfo> {
     app.try_state::<OverlayState>()?.game.lock().clone()
 }
 
 /// The stored target, revalidated, when requests may use it. Every provider
 /// request and every capture gets its target here.
-pub(crate) fn linked_game(app: &AppHandle) -> Option<GameInfo> {
+pub(crate) fn linked_game<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<GameInfo> {
     live_game(app).filter(|game| game.linked)
 }
 
@@ -770,9 +778,9 @@ fn may_link(stored: Option<&GameInfo>, hwnd: i64, pid: u32) -> bool {
     clippy::needless_pass_by_value,
     reason = "Tauri injects the handle and the calling window by value"
 )]
-pub(crate) fn link_game(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
+pub(crate) fn link_game<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     hwnd: i64,
     pid: u32,
 ) -> Option<GameInfo> {
@@ -780,10 +788,17 @@ pub(crate) fn link_game(
         return None;
     }
     let game = live_game(&app)?;
+    let state = app.try_state::<OverlayState>()?;
+    link_shown(&state, game, hwnd, pid)
+}
+
+/// `link_game` once the overlay asked and the stored target `game` was seen
+/// alive: links it if it is the window shown as `hwnd` and `pid`, and is still
+/// the stored one.
+fn link_shown(state: &OverlayState, game: GameInfo, hwnd: i64, pid: u32) -> Option<GameInfo> {
     if !may_link(Some(&game), hwnd, pid) {
         return None;
     }
-    let state = app.try_state::<OverlayState>()?;
     state.user_linked.lock().insert((game.pid, game.exe));
     let mut slot = state.game.lock();
     let linked = slot
@@ -1590,6 +1605,75 @@ mod tests {
             ..stored
         };
         assert!(!may_link(Some(&unidentified), 42, 7), "an unreadable exe");
+    }
+
+    /// The window shown as `hwnd`, of process 7, not linked yet.
+    fn unlinked(hwnd: i64) -> GameInfo {
+        GameInfo {
+            hwnd,
+            pid: 7,
+            exe: "Lanternfall.exe".to_owned(),
+            ..GameInfo::default()
+        }
+    }
+
+    /// Only the overlay may link: a call from another window returns before
+    /// the stored target is even looked at. The same call from the overlay
+    /// finds that target closed and clears it.
+    #[test]
+    fn another_window_cannot_link_the_game() {
+        let app = tauri::test::mock_app();
+        app.manage(OverlayState::default());
+        // No window has the handle 0, so the stored target counts as closed.
+        *app.state::<OverlayState>().game.lock() = Some(unlinked(0));
+        for (label, kept) in [("main", true), ("overlay", false)] {
+            let window =
+                tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
+                    .build()
+                    .unwrap();
+            let linked = link_game(app.handle().clone(), window, 0, 7);
+            let stored = stored_game(app.handle());
+            println!(
+                "{label}: linked {}, target kept {}",
+                linked.is_some(),
+                stored.is_some()
+            );
+            assert!(linked.is_none(), "{label} linked a window");
+            assert_eq!(stored.is_some(), kept, "{label}: the stored target");
+        }
+        assert!(app.state::<OverlayState>().user_linked.lock().is_empty());
+    }
+
+    /// The click is consent for the window it was shown for, so neither a
+    /// request for another window nor a target replaced since links anything.
+    #[test]
+    fn only_the_window_shown_and_still_stored_is_linked() {
+        // (case, stored target, hwnd and pid the overlay showed, whether the
+        // window alive at the click counts as linked: its user did click)
+        let refused = [
+            ("another window", unlinked(42), 43, 7, false),
+            ("another process", unlinked(42), 42, 8, false),
+            ("a target replaced since", unlinked(44), 42, 7, true),
+        ];
+        for (case, stored, hwnd, pid, consented) in refused {
+            let state = OverlayState::default();
+            *state.game.lock() = Some(stored);
+            let linked = link_shown(&state, unlinked(42), hwnd, pid);
+            println!("{case}: linked {}", linked.is_some());
+            assert!(linked.is_none(), "{case} was linked");
+            let stored = state.game.lock().take().unwrap();
+            assert!(!stored.linked, "{case}: the stored target was linked");
+            let recorded = !state.user_linked.lock().is_empty();
+            assert_eq!(recorded, consented, "{case}: the consent kept");
+        }
+
+        let state = OverlayState::default();
+        *state.game.lock() = Some(unlinked(42));
+        let linked = link_shown(&state, unlinked(42), 42, 7);
+        assert!(linked.is_some_and(|game| game.linked), "the window shown");
+        assert!(state.game.lock().as_ref().is_some_and(|game| game.linked));
+        let consented = state.user_linked.lock().len();
+        assert_eq!(consented, 1, "the link lasts for the session");
     }
 
     /// Every hide of the overlay window goes through `hide`, which hands focus

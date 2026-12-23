@@ -33,6 +33,17 @@ pub(crate) struct Session {
     started: Option<Instant>,
 }
 
+#[cfg(test)]
+impl Session {
+    /// A launch whose game is running.
+    pub(crate) fn running() -> Self {
+        Self {
+            token: NEXT_TOKEN.fetch_add(1, Ordering::Relaxed),
+            started: Some(Instant::now()),
+        }
+    }
+}
+
 impl Session {
     /// Whole minutes played until `ended`, rounded to nearest rather than
     /// truncated, so a short session books 1 minute instead of vanishing.

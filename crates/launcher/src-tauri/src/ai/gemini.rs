@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ChatMessage;
 
-const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+pub(super) const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 const MAX_STREAM_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OUTPUT_TOKENS: u32 = 4_096;
 /// How much of a refused request's body is read for Google's reason.
@@ -133,19 +133,22 @@ const DEFAULT_MODEL: &str = "gemini-3.6-flash";
 /// is optional.
 pub(super) fn load_config() -> Result<GeminiConfig, String> {
     let api_key = crate::secrets::gemini_key()
-        .or_else(|| {
-            let file = read_config_file();
-            let key = file.api.gemini.api_key.trim();
-            (!key.is_empty()).then(|| key.to_owned())
-        })
+        .or_else(|| file_key(program_dir().as_deref()))
         .ok_or_else(|| "Gemini API key is not set. Add it in Settings.".to_owned())?;
     Ok(GeminiConfig { api_key })
 }
 
-/// The model named in the legacy `config.toml`, trimmed, or `""`. Read on its
-/// own so a missing key never hides it.
-pub(super) fn file_model() -> String {
-    read_config_file().api.gemini.model.trim().to_owned()
+/// The key in the legacy `config.toml` in `dir`, trimmed; a blank one is none.
+fn file_key(dir: Option<&std::path::Path>) -> Option<String> {
+    let file = read_config_file(dir);
+    let key = file.api.gemini.api_key.trim();
+    (!key.is_empty()).then(|| key.to_owned())
+}
+
+/// The model named in the legacy `config.toml` in `dir`, trimmed, or `""`.
+/// Read on its own so a missing key never hides it.
+pub(super) fn file_model(dir: Option<&std::path::Path>) -> String {
+    read_config_file(dir).api.gemini.model.trim().to_owned()
 }
 
 /// The model a request names: the Settings choice, else the legacy file's,
@@ -158,13 +161,17 @@ pub(crate) fn resolve_model(settings_model: &str, file_model: &str) -> String {
         .to_owned()
 }
 
-/// Read the legacy `config.toml` next to the executable, if present. Missing or
-/// malformed files (which could leak the key in a parse error) yield defaults.
-fn read_config_file() -> LauncherConfig {
+/// The folder of the running executable, which holds the legacy `config.toml`.
+pub(super) fn program_dir() -> Option<std::path::PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
-        .map(|dir| dir.join("config.toml"))
+}
+
+/// Read the legacy `config.toml` in `dir`, if present. Missing or malformed
+/// files (which could leak the key in a parse error) yield defaults.
+fn read_config_file(dir: Option<&std::path::Path>) -> LauncherConfig {
+    dir.map(|dir| dir.join("config.toml"))
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|source| toml::from_str(&source).ok())
         .unwrap_or_default()
@@ -237,10 +244,12 @@ struct Target<'a> {
     total: Duration,
 }
 
-/// Stream a Gemini response, passing each complete Gemini text chunk to `on_chunk`.
+/// Stream a Gemini response from `endpoint`, passing each complete Gemini text
+/// chunk to `on_chunk`.
 ///
 /// `screenshot` is a base64-encoded PNG attached to the most recent user turn.
 pub(super) async fn stream<F>(
+    endpoint: &str,
     messages: &[ChatMessage],
     system_prompt: &str,
     screenshot: Option<String>,
@@ -252,7 +261,7 @@ where
     F: FnMut(String) -> Result<(), String>,
 {
     let target = Target {
-        endpoint: GEMINI_ENDPOINT,
+        endpoint,
         read: super::GEMINI_READ_TIMEOUT,
         total: super::REQUEST_TOTAL_TIMEOUT,
     };
@@ -504,10 +513,10 @@ fn stream_error_message(json: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
-        ChatMessage, Part, build_request, http_error_message, process_sse_lines, resolve_model,
-        stream_error_message, validate_model,
+        ChatMessage, Part, build_request, file_key, file_model, http_error_message,
+        process_sse_lines, program_dir, resolve_model, stream_error_message, validate_model,
     };
     use crate::ai::prompt::{PromptKind, assemble};
 
@@ -525,6 +534,42 @@ mod tests {
                 "settings {settings:?}, file {file:?}"
             );
         }
+    }
+
+    /// The `config.toml` beside the program still gives the key and the model it
+    /// names; a blank key is no key, and a file that cannot be read gives nothing.
+    #[test]
+    fn the_legacy_file_gives_its_key_and_model() {
+        let dir = std::env::temp_dir().join(format!("aigc-test-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (source, key, model) in [
+            (
+                "[api.gemini]\napi_key = \" test-key \"\nmodel = \" gemini-x \"",
+                Some("test-key"),
+                "gemini-x",
+            ),
+            ("[api.gemini]\nkey = \"test-key\"", Some("test-key"), ""),
+            (
+                "[api.gemini]\napi_key = \"  \"\nmodel = \"gemini-x\"",
+                None,
+                "gemini-x",
+            ),
+            ("[api.gemini\napi_key = \"test-key\"", None, ""),
+        ] {
+            std::fs::write(dir.join("config.toml"), source).unwrap();
+            let found = (file_key(Some(&dir)), file_model(Some(&dir)));
+            assert_eq!(
+                found,
+                (key.map(str::to_owned), model.to_owned()),
+                "{source}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(file_key(Some(&dir)), None, "a key without a file");
+
+        let program = std::env::current_exe().unwrap();
+        let beside = program_dir().map(|dir| dir.join(program.file_name().unwrap()));
+        assert_eq!(beside, Some(program), "the file is looked for elsewhere");
     }
 
     #[test]
@@ -578,8 +623,11 @@ mod tests {
             assert!(!out.contains("config.toml"));
         }
 
-        let teapot = http_error_message(418, &body("Teapot."), KEY);
-        assert!(!teapot.contains("Settings") && !teapot.contains("Try again"));
+        // One full stop, whether Google's message brings its own or not.
+        for message in ["Teapot.", "Teapot"] {
+            let teapot = http_error_message(418, &body(message), KEY);
+            assert_eq!(teapot, "Gemini refused the request (HTTP 418): Teapot.");
+        }
 
         let server = http_error_message(500, "<html>not json</html>", KEY);
         println!("{server}");
@@ -726,7 +774,7 @@ mod tests {
 
     /// One SSE frame as Gemini streams it: `text` (none when empty) and a
     /// `finishReason` (none when absent).
-    fn frame(text: &str, reason: Option<&str>) -> Vec<u8> {
+    pub(in crate::ai) fn frame(text: &str, reason: Option<&str>) -> Vec<u8> {
         let mut candidate = serde_json::json!({"index": 0});
         if !text.is_empty() {
             candidate["content"] = serde_json::json!({"parts": [{"text": text}], "role": "model"});
@@ -745,20 +793,55 @@ mod tests {
 
     /// `sse_server`, answering with `status`.
     async fn server(status: &'static str, frames: Vec<(u64, Vec<u8>)>) -> String {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        stand_in(status, frames, End::Complete).await.0
+    }
+
+    /// How the stand-in's response ends.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(in crate::ai) enum End {
+        Complete,
+        /// The connection closes in the middle of the response.
+        Cut,
+    }
+
+    /// Read one whole HTTP request, its body included: closing a socket with
+    /// bytes unread resets it, which can lose what was just sent.
+    async fn read_request(sock: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt as _;
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut buf).await.unwrap();
+            request.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                let length = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map_or(0, |(_, value)| value.trim().parse().unwrap());
+                body.len() >= length
+            });
+            if n == 0 || whole {
+                return text;
+            }
+        }
+    }
+
+    /// The local stand-in for Gemini: its address, and the request it got.
+    pub(in crate::ai) async fn stand_in(
+        status: &'static str,
+        frames: Vec<(u64, Vec<u8>)>,
+        end: End,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::AsyncWriteExt as _;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (got, request) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = sock.read(&mut buf).await.unwrap();
-                if n == 0 {
-                    return;
-                }
-                request.extend_from_slice(&buf[..n]);
-            }
+            // Most tests do not look at the request.
+            drop(got.send(read_request(&mut sock).await));
             let head = format!(
                 "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\n\
                  transfer-encoding: chunked\r\n\r\n"
@@ -773,9 +856,11 @@ mod tests {
                     return;
                 }
             }
-            crate::util::log_if_err("end the response", sock.write_all(b"0\r\n\r\n").await);
+            if end == End::Complete {
+                crate::util::log_if_err("end the response", sock.write_all(b"0\r\n\r\n").await);
+            }
         });
-        endpoint
+        (endpoint, request)
     }
 
     /// Stream from `endpoint` with a read limit of `read_ms` and a total of
@@ -823,6 +908,39 @@ mod tests {
         assert_eq!(text, "0 1 2 3 4 done");
     }
 
+    /// An answer far longer than usual arrives whole, down to a last event that
+    /// no newline ends.
+    #[tokio::test]
+    async fn a_long_answer_arrives_whole_to_its_last_event() {
+        let long = "a".repeat(1_500_000);
+        let mut last = frame(" The end.", Some("STOP"));
+        assert_eq!(last.pop(), Some(b'\n'));
+        let endpoint = sse_server(vec![(0, frame(&long, None)), (0, last)]).await;
+        let (text, result, _) = stream_with_limits(&endpoint, 20_000, 20_000).await;
+        println!("{result:?}: {} bytes", text.len());
+        assert_eq!(result, Ok(()));
+        assert!(text.starts_with(&long), "the long part was cut");
+        assert_eq!(text.get(long.len()..), Some(" The end."));
+    }
+
+    /// An answer that grows past the cap ends with an error instead of filling
+    /// the memory.
+    #[tokio::test]
+    async fn an_answer_over_the_size_cap_is_an_error() {
+        let piece = frame(&"a".repeat(super::MAX_STREAM_BYTES / 2), None);
+        let frames = vec![
+            (0, piece.clone()),
+            (0, piece),
+            (0, frame("x", Some("STOP"))),
+        ];
+        let endpoint = sse_server(frames).await;
+        let (_, result, _) = stream_with_limits(&endpoint, 20_000, 20_000).await;
+        assert_eq!(
+            result,
+            Err("Response too large. Stream aborted.".to_owned())
+        );
+    }
+
     /// A refused request says why, whatever pieces the body arrives in, and none
     /// of it reaches the answer.
     #[tokio::test]
@@ -845,6 +963,19 @@ mod tests {
         let (text, result, _) = stream_with_limits(&endpoint, 1000, 10_000).await;
         assert_eq!(result, Err("Empty response from API.".to_owned()));
         assert_eq!(text, "");
+    }
+
+    /// A connection that closes mid-answer is an error, not the answer's end,
+    /// and the text that came before it was passed on.
+    #[tokio::test]
+    async fn a_connection_cut_mid_answer_is_an_error() {
+        let frames = vec![(0, frame("Go no", None))];
+        let (endpoint, _request) = stand_in("200 OK", frames, End::Cut).await;
+        let (text, result, _) = stream_with_limits(&endpoint, 20_000, 20_000).await;
+        println!("result {result:?}: {text:?}");
+        let error = result.expect_err("a cut answer is an error");
+        assert!(error.starts_with("Stream error: "), "{error}");
+        assert_eq!(text, "Go no");
     }
 
     /// One frame, then nothing: the request ends at the read limit with the

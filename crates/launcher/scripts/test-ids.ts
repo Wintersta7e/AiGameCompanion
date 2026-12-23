@@ -1,6 +1,8 @@
-// Checks one test run's ids against its committed baseline.
+// Checks one test run's ids against its committed baseline and, for the
+// frontend run, its coverage.
 //
-//   node crates/launcher/scripts/test-ids.ts <libtest|libtest-ignored|tap> <baseline>
+//   node crates/launcher/scripts/test-ids.ts <libtest|libtest-ignored> <baseline>
+//   node crates/launcher/scripts/test-ids.ts tap <baseline> <lcov file>
 //
 // The run's output arrives on stdin and is echoed line by line as it arrives.
 // `libtest` and `tap` check the run against the baseline; `libtest-ignored`
@@ -8,9 +10,11 @@
 // CI_CHECK_UPDATE_BASELINES=1 (refused under GITHUB_ACTIONS) a passing run
 // rewrites the baseline instead. On a pull_request run it also lists the ids
 // changed since the base commit's copy of the baseline; that list never
-// changes the verdict. Exit status: 0 pass, 1 fail, 2 usage or refusal.
+// changes the verdict. `tap` also reads the lcov file the same run wrote: too
+// few covered lines, or a source file no test loaded, fails the run.
+// Exit status: 0 pass, 1 fail, 2 usage or refusal.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -37,17 +41,38 @@ export type BaseRead =
   | { readonly state: 'absent' }
   | { readonly state: 'unreadable'; readonly reason: string };
 
+export interface CoverageRules {
+  readonly lcov: string;
+  // The folder the lcov file's paths start from; its src/ is what tests must load.
+  readonly root: string;
+  // The least share of plain .ts lines the run must cover, in percent.
+  readonly floor: number;
+  // Source files no test loads, each with the reason.
+  readonly exempt: ReadonlyMap<string, string>;
+}
+
 export interface RunOptions {
   readonly mode: Mode;
   readonly baseline: string;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly coverage?: CoverageRules;
 }
 
 export interface Io {
   readonly lines: AsyncIterable<string>;
   readonly write: (text: string) => void;
 }
+
+// Measured 2026-12-23: 703 of 709 lines, 99.15%. The floor is the whole percent
+// below the measured share, minus one.
+const COVERAGE_FLOOR = 98;
+const COVERAGE_EXEMPT: ReadonlyMap<string, string> = new Map([
+  ['src/lib/settings.ts', 'types only: nothing is left of it at run time'],
+  ['src/lib/utils/search.ts', 'types only: nothing is left of it at run time'],
+  ['src/main.ts', 'mounts the page into the real window; only the built app runs it'],
+  ['src/vite-env.d.ts', 'declarations only: nothing is left of it at run time'],
+]);
 
 const byteOrder = (a: string, b: string): number =>
   Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
@@ -380,20 +405,98 @@ const verdict = (opts: RunOptions, parsed: Parsed, baseText: string, io: Io): bo
   return disclose(opts, parsed.entries, io) && pass;
 };
 
-export async function run(opts: RunOptions, io: Io): Promise<number> {
-  const updating = opts.env['CI_CHECK_UPDATE_BASELINES'] === '1' && opts.mode !== 'libtest-ignored';
-  const chunks: string[] = [];
-  for await (const line of io.lines) {
-    io.write(`${line}\n`);
-    chunks.push(line);
+interface LineCount {
+  readonly hit: number;
+  readonly found: number;
+}
+
+// Only a finished record counts, so a cut-off file reads as files not loaded.
+const parseLcov = (text: string): Map<string, LineCount> => {
+  const files = new Map<string, LineCount>();
+  let file = '';
+  let hit = 0;
+  let found = 0;
+  for (const line of text.replaceAll('\r', '').split('\n')) {
+    if (line.startsWith('SF:')) {
+      file = line.slice(3).replaceAll('\\', '/');
+      hit = 0;
+      found = 0;
+    } else if (line.startsWith('LH:')) hit = Number(line.slice(3));
+    else if (line.startsWith('LF:')) found = Number(line.slice(3));
+    else if (line === 'end_of_record') files.set(file, { hit, found });
   }
-  if (updating && opts.env['GITHUB_ACTIONS'] === 'true') {
-    io.write(
-      `test identity: CI_CHECK_UPDATE_BASELINES is refused under GITHUB_ACTIONS; ${opts.baseline} not written\n`,
+  return files;
+};
+
+const sourceFiles = (root: string): string[] =>
+  readdirSync(path.join(root, 'src'), { recursive: true, encoding: 'utf8' })
+    .map((name) => `src/${name.replaceAll('\\', '/')}`)
+    .filter((file) => /\.(?:ts|svelte)$/u.test(file) && !file.endsWith('.test.ts'))
+    .filter((file) => !file.startsWith('src/lib/test-support/'))
+    .toSorted(byteOrder);
+
+// The test loader compiles components and .svelte.ts files without a source
+// map, so their line counts say nothing; only plain .ts files are measured.
+const isPlain = (file: string): boolean => file.endsWith('.ts') && !file.endsWith('.svelte.ts');
+
+const floorProblems = (rules: CoverageRules, counts: LineCount, io: Io): string[] => {
+  const { hit, found } = counts;
+  if (found === 0) return [`${rules.lcov} counts no line of a plain .ts file`];
+  // Cut, not rounded: a share under the floor must not print as the floor.
+  const share = (Math.floor((hit * 10_000) / found) / 100).toFixed(2);
+  const measured = `plain .ts lines ${hit} of ${found} covered, ${share}%`;
+  io.write(`test coverage: ${measured}, floor ${rules.floor}%\n`);
+  return hit * 100 < rules.floor * found
+    ? [`${measured}, is below the floor of ${rules.floor}%`]
+    : [];
+};
+
+const loadProblems = (
+  rules: CoverageRules,
+  sources: readonly string[],
+  loaded: ReadonlyMap<string, LineCount>,
+): string[] => [
+  ...sources
+    .filter((file) => !loaded.has(file) && !rules.exempt.has(file))
+    .map((file) => `no test loads ${file}: test it, or exempt it with a reason`),
+  ...[...rules.exempt]
+    .filter(([file]) => loaded.has(file) || !sources.includes(file))
+    .map(([file, reason]) =>
+      loaded.has(file)
+        ? `${file} is exempt (${reason}), but a test loads it: drop the entry`
+        : `${file} is exempt (${reason}), but there is no such file: drop the entry`,
+    ),
+];
+
+const checkCoverage = (rules: CoverageRules, cwd: string, io: Io): boolean => {
+  let text = '';
+  const problems: string[] = [];
+  try {
+    text = readFileSync(path.resolve(cwd, rules.lcov), 'utf8');
+  } catch (error: unknown) {
+    problems.push(`cannot read ${rules.lcov} (${String((error as { code?: unknown }).code)})`);
+  }
+  const loaded = parseLcov(text);
+  if (problems.length === 0 && loaded.size === 0) problems.push(`${rules.lcov} names no file`);
+  if (problems.length === 0) {
+    const sources = sourceFiles(rules.root);
+    const plain = sources.filter((file) => isPlain(file)).map((file) => loaded.get(file));
+    const sum = (key: keyof LineCount): number =>
+      plain.reduce((total, count) => total + (count?.[key] ?? 0), 0);
+    problems.push(
+      ...floorProblems(rules, { hit: sum('hit'), found: sum('found') }, io),
+      ...loadProblems(rules, sources, loaded),
     );
-    return 2;
+    const seen = sources.filter((file) => loaded.has(file)).length;
+    io.write(
+      `test coverage: source files ${sources.length}, loaded ${seen}, exempt ${rules.exempt.size}\n`,
+    );
   }
-  const text = chunks.join('\n');
+  for (const problem of problems) io.write(`test coverage: FAIL ${problem}\n`);
+  return problems.length === 0;
+};
+
+const checkIds = (opts: RunOptions, text: string, updating: boolean, io: Io): number => {
   const parsed = opts.mode === 'tap' ? parseTap(text) : parseLibtest(text);
   const base = readBaseline(path.resolve(opts.cwd, opts.baseline));
   io.write(countLine(opts.mode, opts.baseline, parsed));
@@ -408,24 +511,55 @@ export async function run(opts: RunOptions, io: Io): Promise<number> {
     return problems.length === 0 ? update(opts, parsed, base.text, io) : 1;
   }
   return verdict(opts, parsed, base.text, io) ? 0 : 1;
+};
+
+export async function run(opts: RunOptions, io: Io): Promise<number> {
+  const updating = opts.env['CI_CHECK_UPDATE_BASELINES'] === '1' && opts.mode !== 'libtest-ignored';
+  const chunks: string[] = [];
+  for await (const line of io.lines) {
+    io.write(`${line}\n`);
+    chunks.push(line);
+  }
+  if (updating && opts.env['GITHUB_ACTIONS'] === 'true') {
+    io.write(
+      `test identity: CI_CHECK_UPDATE_BASELINES is refused under GITHUB_ACTIONS; ${opts.baseline} not written\n`,
+    );
+    return 2;
+  }
+  const ids = checkIds(opts, chunks.join('\n'), updating, io);
+  const covered = opts.coverage === undefined || checkCoverage(opts.coverage, opts.cwd, io);
+  return covered ? ids : 1;
 }
 
 const isMode = (value: string | undefined): value is Mode =>
   value === 'libtest' || value === 'libtest-ignored' || value === 'tap';
 
 if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {
-  const [mode, baseline] = process.argv.slice(2);
-  if (baseline === undefined || !isMode(mode) || process.argv.length !== 4) {
-    process.stderr.write('usage: test-ids.ts <libtest|libtest-ignored|tap> <baseline>\n');
+  const [mode, baseline, lcov] = process.argv.slice(2);
+  // A tap run without its lcov file is refused, so the floor cannot be left out.
+  const complete = process.argv.length === (mode === 'tap' ? 5 : 4);
+  if (!complete || baseline === undefined || !isMode(mode)) {
+    process.stderr.write(
+      'usage: test-ids.ts <libtest|libtest-ignored> <baseline>\n       test-ids.ts tap <baseline> <lcov file>\n',
+    );
     process.exitCode = 2;
   } else {
     const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
     const write = (text: string): void => {
       process.stdout.write(text);
     };
-    process.exitCode = await run(
-      { mode, baseline, cwd: process.cwd(), env: process.env },
-      { lines, write },
-    );
+    const opts: RunOptions = { mode, baseline, cwd: process.cwd(), env: process.env };
+    const coverage =
+      lcov === undefined
+        ? {}
+        : {
+            coverage: {
+              lcov,
+              root: path.resolve(import.meta.dirname, '..'),
+              floor: COVERAGE_FLOOR,
+              exempt: COVERAGE_EXEMPT,
+            },
+          };
+    process.exitCode = await run({ ...opts, ...coverage }, { lines, write });
   }
 }
