@@ -1918,7 +1918,7 @@ declare_table() {
 		zero='^release assets: files ([0-9]+)' \
 		cmd="v=\$(scripts/release-assets.sh version) && scripts/release-assets.sh \"\${v}\" release/assets"
 	row name='release assets check' tags=release-audit category=ci-only target=any requires='release assets' \
-		tools=rust,jq,unzip,cmp,sha256sum,strings,llvm-readobj count='^release assets check: |^audit: ' \
+		tools=rust,jq,unzip,cmp,sha256sum,strings,llvm-readobj count='^release assets check: ' \
 		zero='^release assets check: files ([0-9]+)' \
 		cmd="v=\$(scripts/release-assets.sh version) && scripts/release-assets.sh check \"\${v}\" release/assets"
 	row name='secret scan self-test' tags=secrets category=both target=any tools=gitleaks,git \

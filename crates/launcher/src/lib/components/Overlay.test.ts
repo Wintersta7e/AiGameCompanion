@@ -220,6 +220,20 @@ void test('Overlay: a translation that lands after a newer screenshot is not sho
   assert.equal(shownText(), 'TRANSLATION OF SHOT 12');
 });
 
+void test('Overlay: the translate hotkey focuses Translate and asks for its focus ring', async () => {
+  const button = translateButton();
+  assert.ok(button, 'no Translate button');
+  const asks: (FocusOptions | undefined)[] = [];
+  const focus = button.focus.bind(button);
+  button.focus = (options) => {
+    asks.push(options);
+    focus(options);
+  };
+  await emitEvent('translate-request', { take: null });
+  assert.equal(document.activeElement, button);
+  assert.deepEqual(asks, [{ focusVisible: true }]);
+});
+
 void test('Overlay: an earlier translation is not shown under a newer screenshot', async () => {
   const first = translations.length;
   // Shot 20 translated: its text is shown.
@@ -462,4 +476,12 @@ void test('Overlay: New chat clears the chat on screen, or says why it could not
   request.send({ kind: 'chunk', text: 'LATE TEXT', displayGeneration: 21 });
   await settle();
   assert.doesNotMatch(shown(), /A SAVED ANSWER|the file is in use|LATE TEXT/u);
+});
+
+void test('Overlay: the path of the game on screen can be read in full on hover', async () => {
+  const exe = `C:\\Invented\\${'a-long-folder-name\\'.repeat(8)}game.exe`;
+  await emitEvent('overlay-status', { ...shownGame, exe, linked: true });
+  const path = overlay.target.querySelector<HTMLElement>('.game-exe');
+  assert.equal(path?.textContent, exe);
+  assert.equal(path.title, exe);
 });

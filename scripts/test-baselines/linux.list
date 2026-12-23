@@ -112,6 +112,7 @@ ai::tests::identity_never_in_system_prompt_or_argv run
 ai::tests::lanes_are_independent run
 ai::tests::prompt_kind_selects_by_flags run
 ai::tests::provider_labels_match_the_overlay run
+ai::tests::quitting_stops_a_translation_and_a_finished_one_leaves_its_lane run
 ai::tests::quitting_stops_both_lanes run
 ai::tests::recap_admission run
 ai::tests::recap_effective_values run
