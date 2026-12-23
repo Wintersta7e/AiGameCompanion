@@ -31,8 +31,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const denyAllowed = (toml: string): string[] | null => {
   const table = /^\[licenses\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/mu.exec(toml)?.[1];
   const array = table === undefined ? undefined : /^allow\s*=\s*\[([\s\S]*?)\]/mu.exec(table)?.[1];
-  if (array === undefined) return null;
-  return [...array.matchAll(/"([^"]+)"/gu)].map((found) => found[1] ?? '');
+  return array === undefined
+    ? null
+    : [...array.matchAll(/"([^"]+)"/gu)].map((found) => found[1] ?? '');
 };
 
 // The items of the config's top-level block list under `key`, or null when
@@ -52,7 +53,7 @@ const configList = (yaml: string, key: string): string[] | null => {
 
 // Each non-root package's licence identifiers, or a reason the text is not
 // a lockfile.
-const npmLicences = (lockJson: string): { packages: number; used: Set<string> } | string => {
+const npmLicences = (lockJson: string): string | { packages: number; used: Set<string> } => {
   let lock: unknown;
   try {
     lock = JSON.parse(lockJson);
@@ -86,9 +87,9 @@ const exemptionProblems = (
   if (typeof built === 'string') return [built];
   if (built.size === 0) return ['the cargo-deny crate list is empty'];
   const locked = cargoNames(cargoLock);
-  const builtNames = new Set([...built].map((key) => key.split(' ')[0] ?? ''));
+  const builtNames = new Set([...built].map((key) => key.split(' ', 1)[0] ?? ''));
   return exempted.flatMap((purl) => {
-    const name = /^pkg:cargo\/([A-Za-z0-9_-]+)$/u.exec(purl)?.[1];
+    const name = /^pkg:cargo\/([\w-]+)$/u.exec(purl)?.[1];
     if (name === undefined) return [`exempted package ${purl} is not a versionless cargo purl`];
     if (!locked.has(name)) return [`exempted crate ${name} is not in Cargo.lock`];
     if (builtNames.has(name)) return [`exempted crate ${name} is built`];
@@ -112,8 +113,8 @@ export const check = (
   const npm = npmLicences(lockJson);
   if (typeof npm === 'string') failures.push(npm);
   else if (npm.packages === 0) failures.push('the npm lockfile lists no package');
-  const denySet = new Set(deny ?? []);
-  const configSet = new Set(config ?? []);
+  const denySet = new Set(deny);
+  const configSet = new Set(config);
   for (const licence of denySet) {
     if (!configSet.has(licence))
       failures.push(`the deny.toml licence ${licence} is not in the review config`);

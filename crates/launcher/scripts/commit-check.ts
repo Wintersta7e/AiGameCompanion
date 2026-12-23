@@ -60,8 +60,8 @@ export class CheckFailure extends Error {
   }
 }
 
-const RS = '\u001e';
-const US = '\u001f';
+const RS = '\u{1E}';
+const US = '\u{1F}';
 const MAX_BUFFER = 256 * 1024 * 1024;
 const SUBJECT_LIMIT = 72;
 const BODY_LIMIT = 8;
@@ -153,7 +153,7 @@ export function matchPathShapes(shapes: readonly PathShape[], lines: readonly st
     if (ran.status > 1)
       throw new CheckFailure(`grep exited ${String(ran.status)} on the shape ${shape.label}`);
     for (const line of ran.stdout.split('\n')) {
-      const found = /^([0-9]+):/u.exec(line);
+      const found = /^(\d+):/u.exec(line);
       if (found !== null) hits.push({ index: Number(found[1]) - 1, label: shape.label });
     }
   }
@@ -172,11 +172,9 @@ export function matchIdentity(records: readonly TextRecord[]): IdentityResult {
     throw new CheckFailure(
       `scripts/binary-audit.sh identity exited ${String(ran.status)}: ${lines.at(-1) ?? 'no output'}`,
     );
-  const presence = lines.find((line) =>
-    /^identity: (?:present, [0-9]+ entries|absent)$/u.test(line),
-  );
+  const presence = lines.find((line) => /^identity: (?:present, \d+ entries|absent)$/u.test(line));
   const counts = lines
-    .map((line) => /^identity: records ([0-9]+) hits ([0-9]+)$/u.exec(line))
+    .map((line) => /^identity: records (\d+) hits (\d+)$/u.exec(line))
     .find((found) => found !== null);
   if (presence === undefined || counts === undefined)
     throw new CheckFailure('scripts/binary-audit.sh identity printed no presence or count line');
@@ -195,7 +193,7 @@ export function matchIdentity(records: readonly TextRecord[]): IdentityResult {
     throw new CheckFailure(
       'scripts/binary-audit.sh identity printed a hit count its lines differ from',
     );
-  const entries = /present, ([0-9]+) entries/u.exec(presence);
+  const entries = /present, (\d+) entries/u.exec(presence);
   return {
     present: entries !== null,
     entries: Number(entries?.[1] ?? 0),
@@ -208,11 +206,11 @@ export function matchIdentity(records: readonly TextRecord[]): IdentityResult {
 // The shapes, one definition each.
 
 const PLANNING_SHAPES: readonly { readonly kind: string; readonly shape: RegExp }[] = [
-  { kind: 'ruling number', shape: /(?<![A-Za-z0-9_])P[0-9]+A[0-9]+(?![A-Za-z0-9_])/u },
-  { kind: 'criterion number', shape: /(?<![A-Za-z0-9_])AC-P[0-9]+(?![A-Za-z0-9_])/u },
-  { kind: 'plan name', shape: /(?<![A-Za-z0-9_])p[0-9]+-[A-Za-z0-9_]+(?![A-Za-z0-9_])/u },
-  { kind: 'short id', shape: /(?<![A-Za-z0-9_])[RUDV][0-9]{1,2}(?![A-Za-z0-9_])/u },
-  { kind: 'section sign', shape: /\xa7 ?[0-9]/u },
+  { kind: 'ruling number', shape: /\bP\d+A\d+\b/u },
+  { kind: 'criterion number', shape: /\bAC-P\d+\b/u },
+  { kind: 'plan name', shape: /\bp\d+-\w+\b/u },
+  { kind: 'short id', shape: /\b[RUDV]\d{1,2}\b/u },
+  { kind: 'section sign', shape: /\u{A7} ?\d/u },
   { kind: 'planning directory', shape: /docs\/(?:route|plans)\//u },
 ];
 
@@ -221,7 +219,7 @@ export function planningIdKinds(line: string): string[] {
   return PLANNING_SHAPES.filter((item) => item.shape.test(line)).map((item) => item.kind);
 }
 
-const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z][A-Za-z0-9._%+-]*@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/gu;
+const EMAIL = /(?<![\w.%+-])[A-Za-z][\w.%+-]*@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/gu;
 
 const allowedEmail = (address: string): boolean => {
   const lower = address.toLowerCase();
@@ -318,7 +316,7 @@ const parseRecord = (chunk: string): Commit | null => {
   const added: string[] = [];
   for (let i = 0; i < entries.length;) {
     const status = entries[i] ?? '';
-    if (!/^[A-Z][0-9]*$/u.test(status)) return null;
+    if (!/^[A-Z]\d*$/u.test(status)) return null;
     const pair = status.startsWith('R') || status.startsWith('C');
     const file = entries[i + (pair ? 2 : 1)];
     if (file === undefined) return null;
@@ -362,7 +360,7 @@ function readCommits(root: string, from: string, to: string): Commit[] {
 }
 
 const isMaintainer = (email: string, owner: string): boolean =>
-  email.toLowerCase().replace(/^[0-9]+\+/u, '') === `${owner.toLowerCase()}${NOREPLY_SUFFIX}`;
+  email.toLowerCase().replace(/^\d+\+/u, '') === `${owner.toLowerCase()}${NOREPLY_SUFFIX}`;
 
 const classify = (commit: Commit, owner: string): CommitClass => {
   if (commit.author.toLowerCase() === DEPENDABOT) return 'dependabot';
@@ -644,10 +642,10 @@ function checkCommits(write: (line: string) => void): number {
   const matched = rangeHits(checked, range.branch);
   const order = new Map(commits.map((commit, i) => [short(commit.sha), i]));
   const position = (hit: Hit): number =>
-    order.get(hit.location.split(' ')[0] ?? '') ?? commits.length;
+    order.get(hit.location.split(' ', 1)[0] ?? '') ?? commits.length;
   const hits = [...own, ...matched.hits, ...branchHits(range.branch)].sort((a, b) => {
     const byPosition = position(a) - position(b);
-    return byPosition !== 0 ? byPosition : RULES.indexOf(a.rule) - RULES.indexOf(b.rule);
+    return byPosition === 0 ? RULES.indexOf(a.rule) - RULES.indexOf(b.rule) : byPosition;
   });
   for (const hit of hits) write(hitLine(hit));
   write(totalsLine(RULES, hits));
@@ -726,7 +724,7 @@ function checkPrText(write: (line: string) => void): number {
     })
     .sort((a, b) => {
       const byLocation = (order.get(a.location) ?? 0) - (order.get(b.location) ?? 0);
-      return byLocation !== 0 ? byLocation : PR_RULES.indexOf(a.rule) - PR_RULES.indexOf(b.rule);
+      return byLocation === 0 ? PR_RULES.indexOf(a.rule) - PR_RULES.indexOf(b.rule) : byLocation;
     });
   const counted = (hit: Hit): boolean => !(exempt && hit.location.startsWith('pr-body:'));
   const notCounted = hits.filter((hit) => !counted(hit)).length;

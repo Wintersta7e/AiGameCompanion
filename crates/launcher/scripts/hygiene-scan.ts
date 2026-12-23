@@ -226,7 +226,7 @@ function scan(write: (line: string) => void): number {
       const byFile = a.file.localeCompare(b.file);
       if (byFile !== 0) return byFile;
       const byLine = a.line - b.line;
-      return byLine !== 0 ? byLine : SCAN_RULES.indexOf(a.rule) - SCAN_RULES.indexOf(b.rule);
+      return byLine === 0 ? SCAN_RULES.indexOf(a.rule) - SCAN_RULES.indexOf(b.rule) : byLine;
     });
   for (const hit of hits) {
     const detail = hit.detail === '' ? '' : ` -- ${hit.detail}`;
@@ -313,12 +313,15 @@ function shellcheck(write: (line: string) => void): number {
 }
 
 // npm writes these two; the launcher's own prettier row leaves them out too.
-const PRETTIER_SKIPPED = ['crates/launcher/package.json', 'crates/launcher/package-lock.json'];
+const PRETTIER_SKIPPED = new Set([
+  'crates/launcher/package.json',
+  'crates/launcher/package-lock.json',
+]);
 
 function prettier(write: (line: string) => void): number {
   const root = repoRoot();
   const files = nulList(git(root, ['ls-files', '-z'])).filter(
-    (file) => /\.(?:md|ya?ml|json)$/u.test(file) && !PRETTIER_SKIPPED.includes(file),
+    (file) => /\.(?:md|ya?ml|json)$/u.test(file) && !PRETTIER_SKIPPED.has(file),
   );
   write(`root prettier: files ${String(files.length)}`);
   if (files.length === 0) {

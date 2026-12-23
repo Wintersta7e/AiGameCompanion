@@ -75,9 +75,9 @@ const result = (file: string, packages: readonly Pkg[]): Record<string, unknown>
   source: { path: file, type: 'lockfile' },
   packages: packages.map((pkg) => ({
     package: { name: pkg.name, version: '1.0.0', ecosystem: 'planted' },
-    ...(pkg.vulns === undefined
-      ? {}
-      : { vulnerabilities: pkg.vulns.map((v) => ({ id: v.id, aliases: v.aliases ?? [] })) }),
+    ...(pkg.vulns !== undefined && {
+      vulnerabilities: pkg.vulns.map((v) => ({ id: v.id, aliases: v.aliases ?? [] })),
+    }),
   })),
 });
 

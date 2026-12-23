@@ -165,7 +165,7 @@ const baselineEntries = (text: string): Entry[] =>
     .filter((line) => line !== '')
     .map((line) => {
       const cut = line.lastIndexOf(' ');
-      return cut < 0
+      return cut === -1
         ? { id: line, status: '' }
         : { id: line.slice(0, cut), status: line.slice(cut + 1) };
     });
@@ -188,8 +188,9 @@ export function readBase(file: string, cwd: string): BaseRead {
     return { state: 'unreadable', reason: 'HEAD^1 does not resolve to a commit' };
   }
   try {
-    if (git(['ls-tree', 'HEAD^1', '--', file]).trim() === '') return { state: 'absent' };
-    return { state: 'present', text: git(['show', `HEAD^1:${file}`]).replaceAll('\r', '') };
+    return git(['ls-tree', 'HEAD^1', '--', file]).trim() === ''
+      ? { state: 'absent' }
+      : { state: 'present', text: git(['show', `HEAD^1:${file}`]).replaceAll('\r', '') };
   } catch {
     return { state: 'unreadable', reason: `git could not read ${file} at HEAD^1` };
   }
@@ -231,7 +232,7 @@ const unifiedDiff = (baseline: string, before: string, after: string): string =>
     ...[...now].filter((line) => !was.has(line)).map((line) => `+${line}`),
   ].sort((a, b) => {
     const byId = byteOrder(a.slice(1), b.slice(1));
-    return byId !== 0 ? byId : byteOrder(a, b);
+    return byId === 0 ? byteOrder(a, b) : byId;
   });
   return `--- a/${baseline}\n+++ b/${baseline}\n${lines.map((line) => `${line}\n`).join('')}`;
 };

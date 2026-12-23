@@ -763,7 +763,7 @@ const runCase = async (c: Case): Promise<string | null> => {
       unrecognised.push(error.message);
     }
   }
-  const tracked = { ...CLEAN_TRACKED, ...c.files, ...(c.tracked ?? {}) };
+  const tracked = { ...CLEAN_TRACKED, ...c.files, ...c.tracked };
   const result = checkWiring({
     workflows,
     unrecognised,

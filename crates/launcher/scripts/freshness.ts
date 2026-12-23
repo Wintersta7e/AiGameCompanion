@@ -164,9 +164,9 @@ const rustRow = async (today: string): Promise<Row> => {
     const text = await fetchText(RUST_CHANNEL);
     // The file's first version line is cargo's; rustc's is under [pkg.rustc].
     const start = text.indexOf('\n[pkg.rustc]\n');
-    const rustc = start < 0 ? '' : (text.slice(start + 1).split(/\n\[/u)[0] ?? '');
+    const rustc = start === -1 ? '' : (text.slice(start + 1).split(/\n\[/u, 1)[0] ?? '');
     const newest = /^version = "(\S+)/mu.exec(rustc)?.[1] ?? '';
-    const date = /^date = "([^"]+)"/mu.exec(text.split(/\n\[/u)[0] ?? '')?.[1] ?? '';
+    const date = /^date = "([^"]+)"/mu.exec(text.split(/\n\[/u, 1)[0] ?? '')?.[1] ?? '';
     if (!VERSION.test(newest) || !DATE.test(date))
       throw new Unanswered('the stable channel file has no rustc version or date');
     return compared('Rust', pinned, newest, date, today, '');
@@ -326,7 +326,7 @@ const newestOfShape = (label: string, listed: ReadonlyMap<string, boolean>): str
     const x = numbers(a);
     const y = numbers(b);
     const i = x.findIndex((n, k) => n !== y[k]);
-    return i >= 0 && (x[i] ?? 0) > (y[i] ?? 0);
+    return i !== -1 && (x[i] ?? 0) > (y[i] ?? 0);
   };
   return [...listed.keys()]
     .filter((candidate) => candidate.replaceAll(/\d+/gu, '#') === shape)

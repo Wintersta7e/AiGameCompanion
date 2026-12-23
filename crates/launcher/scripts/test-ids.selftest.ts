@@ -319,7 +319,7 @@ const runCase = async (c: Case): Promise<string | null> => {
     if (c.baseline !== null) writeFileSync(file, c.baseline);
     let out = '';
     const code = await run(
-      { mode: c.mode, baseline: 'ids.list', cwd: dir, env: { ...(c.env ?? {}) } },
+      { mode: c.mode, baseline: 'ids.list', cwd: dir, env: { ...c.env } },
       {
         lines: linesOf(c.input),
         write: (text: string): void => {

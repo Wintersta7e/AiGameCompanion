@@ -103,7 +103,7 @@ const runScan = (
 // "<file>:<line>: error: <rule> -- <detail>" lines, as hits located by file.
 const scanHits = (out: string): HitLine[] =>
   out.split('\n').flatMap((line) => {
-    const found = /^(.+?):([0-9]+): error: (.+?)(?: -- .*)?$/u.exec(line);
+    const found = /^(.+?):(\d+): error: (.+?)(?: -- .*)?$/u.exec(line);
     return found === null ? [] : [{ location: found[1] ?? '', rule: found[3] ?? '', line }];
   });
 

@@ -22,7 +22,7 @@ interface Advisory {
   readonly title: string;
 }
 
-const GHSA = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/u;
+const GHSA = /^GHSA(?:-[2-9cfghjmpqrvwx]{4}){3}$/u;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

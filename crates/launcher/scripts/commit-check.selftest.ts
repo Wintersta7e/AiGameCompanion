@@ -39,13 +39,13 @@ const HERE = import.meta.dirname;
 const CHECKER = path.join(HERE, 'commit-check.ts');
 const MAX_BUFFER = 64 * 1024 * 1024;
 const MAINTAINER = 'sample-owner@users.noreply.github.com';
-const DROPPED_ENV = [
+const DROPPED_ENV = new Set([
   'CI_CHECK_IDENTITY',
   'GITHUB_ACTIONS',
   'GITHUB_EVENT_NAME',
   'GITHUB_EVENT_PATH',
   'GITHUB_STEP_SUMMARY',
-];
+]);
 
 export const RULE_NAMES: readonly string[] = [
   'subject length',
@@ -82,7 +82,7 @@ export function readFixtures(): Block[] {
   for (const [index, line] of lines.entries()) {
     if (line.startsWith('@@ ')) {
       finish();
-      const [kind = '', name = ''] = line.slice(3).split(' ');
+      const [kind = '', name = ''] = line.slice(3).split(' ', 2);
       head = { kind, name };
       keys = new Map<string, string[]>();
       text = null;
@@ -108,7 +108,7 @@ export const all = (block: Block, key: string): readonly string[] => block.keys.
 export const expectsOf = (values: readonly string[]): Expect[] =>
   values.map((value) => {
     const cut = value.indexOf(' -- ');
-    return cut < 0
+    return cut === -1
       ? { rule: value, words: null }
       : { rule: value.slice(0, cut), words: value.slice(cut + 4) };
   });
@@ -116,9 +116,7 @@ export const expectsOf = (values: readonly string[]): Expect[] =>
 // The environment of every child: no host git config, no identity entries and
 // no CI variables unless the case sets them.
 export const childEnv = (extra: Readonly<Record<string, string>>): NodeJS.ProcessEnv => ({
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !DROPPED_ENV.includes(name)),
-  ),
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !DROPPED_ENV.has(name))),
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   LC_ALL: 'C.UTF-8',
@@ -209,7 +207,7 @@ export function buildRange(
     }
     const rename = one(block, 'renames');
     if (rename !== undefined) {
-      const [from = '', to = ''] = rename.split(' -> ');
+      const [from = '', to = ''] = rename.split(' -> ', 2);
       git(dir, ['mv', '--', from, to]);
     }
     const author = one(block, 'author') ?? MAINTAINER;
@@ -244,7 +242,7 @@ export const runChecker = (
 export const hitLines = (out: string): HitLine[] =>
   out.split('\n').flatMap((line) => {
     const found =
-      /^([0-9a-f]{12}|branch|pr-title|pr-body:[0-9]+)(?: author email| committer email)?: ([^:]+?)(?:: .*)?$/u.exec(
+      /^([0-9a-f]{12}|branch|pr-title|pr-body:\d+)(?: author email| committer email)?: ([^:]+)(?:: .*)?$/u.exec(
         line,
       );
     const rule = found?.[2] ?? '';
@@ -265,17 +263,17 @@ export const judgeHits = (want: readonly Expect[], got: readonly HitLine[]): str
       problems.push(`the ${expect.rule} hit does not say "${expect.words}"`);
   }
   for (const hit of got) {
-    if (!want.some((expect) => expect.rule === hit.rule))
+    if (want.every((expect) => expect.rule !== hit.rule))
       problems.push(`an unexpected ${hit.rule} hit`);
   }
   return problems.length === 0 ? null : problems.join('; ');
 };
 
 // The self-test's own shapes: a rule id of the rule tables, and planning ids.
-const RULE_ID = /\b[CH][0-9]{1,2}\b/u;
+const RULE_ID = /\b[CH]\d{1,2}\b/u;
 const PLANNING_SHAPES = [
-  /(?<![A-Za-z0-9_])(?:P[0-9]+A[0-9]+|AC-P[0-9]+|p[0-9]+-[A-Za-z0-9_]+|[RUDV][0-9]{1,2})(?![A-Za-z0-9_])/u,
-  /\xa7 ?[0-9]|docs\/(?:route|plans)\//u,
+  /\b(?:P\d+A\d+|AC-P\d+|p\d+-\w+|[RUDV]\d{1,2})\b/u,
+  /\u{A7} ?\d|docs\/(?:route|plans)\//u,
 ];
 
 // What a captured output must never hold.
@@ -326,8 +324,12 @@ const OWNER = { repository: { owner: { login: 'sample-owner' } } };
 
 const setOrigin = (built: Built, url: string, main: boolean): void => {
   git(built.dir, ['config', 'remote.origin.url', url]);
-  if (main) git(built.dir, ['update-ref', 'refs/remotes/origin/main', built.base]);
-  else git(built.dir, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  git(
+    built.dir,
+    main
+      ? ['update-ref', 'refs/remotes/origin/main', built.base]
+      : ['update-ref', '-d', 'refs/remotes/origin/main'],
+  );
 };
 
 const ciEnv = (event: string, file: string): Record<string, string> => ({

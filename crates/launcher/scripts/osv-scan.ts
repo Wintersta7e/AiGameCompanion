@@ -39,8 +39,9 @@ const denyIgnoreIds = (toml: string): Set<string> | null => {
   const table = /^\[advisories\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/mu.exec(toml)?.[1];
   const array =
     table === undefined ? undefined : /^ignore\s*=\s*\[([\s\S]*?)^\]/mu.exec(table)?.[1];
-  if (array === undefined) return null;
-  return new Set([...array.matchAll(/\bid\s*=\s*"([^"]+)"/gu)].map((found) => found[1] ?? ''));
+  return array === undefined
+    ? null
+    : new Set([...array.matchAll(/\bid\s*=\s*"([^"]+)"/gu)].map((found) => found[1] ?? ''));
 };
 
 interface Finding {
@@ -101,11 +102,12 @@ export const builtCrates = (listJson: string): ReadonlySet<string> | string => {
   } catch (error) {
     return `the cargo-deny crate list is not JSON: ${String(error)}`;
   }
-  if (!isRecord(parsed)) return 'the cargo-deny crate list is not an object';
-  return new Set(Object.keys(parsed).map((key) => key.split(' ').slice(0, 2).join(' ')));
+  return isRecord(parsed)
+    ? new Set(Object.keys(parsed).map((key) => key.split(' ').slice(0, 2).join(' ')))
+    : 'the cargo-deny crate list is not an object';
 };
 
-const reportResults = (osvJson: string): { results: readonly unknown[] } | string => {
+const reportResults = (osvJson: string): string | { results: readonly unknown[] } => {
   let report: unknown;
   try {
     report = JSON.parse(osvJson);

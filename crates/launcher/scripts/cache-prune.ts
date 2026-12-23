@@ -94,7 +94,7 @@ const reasonOf = (error: unknown): string => {
   const stderr = isRecord(error) ? error['stderr'] : undefined;
   const text = typeof stderr === 'string' ? stderr.trim() : '';
   const fallback = error instanceof Error ? error.message : 'unknown error';
-  return (text === '' ? fallback : text).split('\n')[0] ?? '';
+  return (text === '' ? fallback : text).split('\n', 1)[0] ?? '';
 };
 
 // The ids to delete: every cache of a family but its newest.

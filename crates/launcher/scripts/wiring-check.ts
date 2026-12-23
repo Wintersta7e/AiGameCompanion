@@ -194,8 +194,9 @@ const unquote = (src: Source, line: Line | undefined, text: string): string => {
   if (text.length < 2 || !text.endsWith(quote))
     throw fail(src, line, 'an unterminated quoted scalar');
   const body = text.slice(1, -1);
-  if (quote === "'") return body.replaceAll("''", "'");
-  return body.replaceAll('\\"', '"').replaceAll('\\\\', '\\');
+  return quote === "'"
+    ? body.replaceAll("''", "'")
+    : body.replaceAll('\\"', '"').replaceAll('\\\\', '\\');
 };
 
 const scalar = (src: Source, line: Line | undefined, text: string): YamlValue => {
@@ -208,8 +209,7 @@ const scalar = (src: Source, line: Line | undefined, text: string): YamlValue =>
     const inner = text.slice(1, -1).trim();
     return inner === '' ? [] : inner.split(',').map((item) => scalar(src, line, item.trim()));
   }
-  if (text.startsWith("'") || text.startsWith('"')) return unquote(src, line, text);
-  return text;
+  return text.startsWith("'") || text.startsWith('"') ? unquote(src, line, text) : text;
 };
 
 const literalBlock = (src: Source, parentIndent: number): string => {
@@ -238,7 +238,7 @@ const entryValue = (src: Source, indent: number, rest: string, line: Line): Yaml
 
 const entry = (src: Source, indent: number, text: string, into: Map<string, YamlValue>): void => {
   const line = src.lines[src.cur.i];
-  const found = /^([A-Za-z0-9_-]+):(?: (.*))?$/u.exec(text);
+  const found = /^([\w-]+):(?: (.*))?$/u.exec(text);
   if (found === null || line === undefined)
     throw fail(src, line, 'a line that is not a key: value entry');
   const key = found[1] ?? '';
@@ -267,7 +267,7 @@ const sequence = (src: Source, indent: number): YamlValue[] => {
     if (line.indent > indent || !isItem(line.text))
       throw fail(src, line, 'an unexpected indentation');
     const body = line.text.slice(1).trimStart();
-    if (/^[A-Za-z0-9_-]+:(?: |$)/u.test(body)) {
+    if (/^[\w-]+:(?: |$)/u.test(body)) {
       const item = new Map<string, YamlValue>();
       entry(src, indent + 2, body, item);
       items.push(mapping(src, indent + 2, item));
@@ -320,7 +320,7 @@ export function parseWorkflow(text: string, file: string): Workflow {
   if (src.cur.i < src.lines.length)
     throw fail(src, src.lines[src.cur.i], 'text after the document');
   knownKeys(file, root, WORKFLOW_KEYS, 'the workflow');
-  const jobs = [...asMapping(root.get('jobs')).entries()].map(([id, value]) => {
+  const jobs = [...asMapping(root.get('jobs'))].map(([id, value]) => {
     if (!isMapping(value)) throw new UnrecognisedShape(file, 0, `job ${id} is not a mapping`);
     knownKeys(file, value, JOB_KEYS, `job ${id}`);
     const steps = asList(value.get('steps')).map((step) => {
@@ -434,7 +434,7 @@ const checkTags = (
       (row) => row.category === 'non-blocking' && row.tags.includes(tag),
     );
     const blockingCallers = who.filter((job) => !NON_BLOCKING_JOBS.includes(job));
-    const wrong = nonBlocking ? who.length !== 1 : blockingCallers.length !== 1;
+    const wrong = (nonBlocking ? who.length : blockingCallers.length) !== 1;
     if (wrong) {
       const kind = nonBlocking ? 'non-blocking' : 'blocking';
       failures.push({
@@ -467,7 +467,7 @@ const checkAggregate = (ci: Workflow | undefined): Failure[] => {
   if (bare(asText(job.map.get('if')) ?? '') !== 'always()')
     failures.push({ condition: 'aggregate', message: 'ci.yml aggregate lacks if: always()' });
   const permissions = job.map.get('permissions');
-  if (!isMapping(permissions) || permissions.size !== 0)
+  if (!isMapping(permissions) || permissions.size > 0)
     failures.push({ condition: 'aggregate', message: 'ci.yml aggregate lacks permissions: {}' });
   if (job.steps.some((step) => step.has('uses')))
     failures.push({
@@ -523,7 +523,7 @@ const crons = (ci: Workflow | undefined): string[] =>
     (item) => asText(asMapping(item).get('cron')) ?? '',
   );
 
-const WEEKLY_JOBS = ['canary-linux', 'canary-windows', 'freshness', 'scorecard'];
+const WEEKLY_JOBS = new Set(['canary-linux', 'canary-windows', 'freshness', 'scorecard']);
 const WEEKLY_IF =
   /^github\.event_name == 'workflow_dispatch' \|\| github\.event\.schedule == '([^']*)'$/u;
 
@@ -542,7 +542,7 @@ const checkJobIfs = (input: WiringInput): Failure[] => {
         ? []
         : [{ condition: 'job if', message: `${where}: its if: is not ${CACHE_PRUNE_IF}` }];
     }
-    if (!WEEKLY_JOBS.includes(job.id)) {
+    if (!WEEKLY_JOBS.has(job.id)) {
       return condition === null || job.id === AGGREGATE_JOB
         ? []
         : [{ condition: 'job if', message: `${where} has a job-level if:` }];
@@ -561,7 +561,7 @@ const checkJobIfs = (input: WiringInput): Failure[] => {
         },
       ];
     }
-    return /^[0-7]$/u.test(cron.split(' ')[4] ?? '')
+    return /^[0-7]$/u.test(cron.split(' ', 5)[4] ?? '')
       ? []
       : [
           {
@@ -611,9 +611,7 @@ const mentions = (value: YamlValue | undefined, needle: string): boolean => {
   if (typeof value === 'string') return value.includes(needle);
   if (Array.isArray(value)) return value.some((item: YamlValue) => mentions(item, needle));
   if (isMapping(value))
-    return [...value.entries()].some(
-      ([key, item]) => key.includes(needle) || mentions(item, needle),
-    );
+    return [...value].some(([key, item]) => key.includes(needle) || mentions(item, needle));
   return false;
 };
 
@@ -622,7 +620,7 @@ const mentions = (value: YamlValue | undefined, needle: string): boolean => {
 const checkNoEscapes = (input: WiringInput): Failure[] => {
   const workflowLevel = input.workflows
     .filter((workflow) =>
-      [...workflow.root.entries()].some(
+      [...workflow.root].some(
         ([key, value]) => key !== 'jobs' && mentions(value, 'RUSTUP_TOOLCHAIN'),
       ),
     )
@@ -677,7 +675,7 @@ const checkCiTriggers = (ci: Workflow | undefined): Failure[] => {
       message: 'ci.yml on: is not push to main, pull_request, workflow_dispatch and schedule',
     });
   const times = crons(ci).map((cron) => cron.split(' ').slice(0, 2).join(' '));
-  const minute = times[0]?.split(' ')[0] ?? '0';
+  const minute = times[0]?.split(' ', 1)[0] ?? '0';
   if (times.length !== 2 || times[0] !== times[1] || minute === '0' || !/^\d+$/u.test(minute)) {
     failures.push({
       condition: 'triggers',
@@ -799,7 +797,7 @@ const checkNames = (
   const failures = required.flatMap(({ file, job, name }): Failure[] => {
     const owner = `${file} job ${job}`;
     const wanted = `the required job name "${name}" should be the name of ${owner} alone`;
-    if (!input.workflows.some((workflow) => baseName(workflow.file) === file))
+    if (input.workflows.every((workflow) => baseName(workflow.file) !== file))
       return [{ condition: 'names', message: `${wanted}; there is no ${file}` }];
     const named = allJobs(input)
       .filter(({ job: candidate }) => asText(candidate.map.get('name')) === name)
@@ -956,15 +954,15 @@ const checkLocked = (
 // runner call of the workflow-lint or freshness job. The freshness job's call
 // always has it: its report reads GitHub's release API, which limits
 // unauthenticated requests per address.
-const TOKEN_JOBS = ['workflows', 'freshness', CACHE_PRUNE_JOB];
-const TOKEN_REQUIRED_JOBS = ['freshness', CACHE_PRUNE_JOB];
+const TOKEN_JOBS = new Set(['workflows', 'freshness', CACHE_PRUNE_JOB]);
+const TOKEN_REQUIRED_JOBS = new Set(['freshness', CACHE_PRUNE_JOB]);
 const JOB_TOKEN = `\${{ github.token }}`;
 
 const permissionText = (value: YamlValue | undefined): string => {
   if (value === undefined) return 'none';
   if (typeof value === 'string') return value;
   if (isMapping(value))
-    return `{${[...value.entries()].map(([key, item]) => `${key}: ${typeof item === 'string' ? item : 'a nested value'}`).join(', ')}}`;
+    return `{${[...value].map(([key, item]) => `${key}: ${typeof item === 'string' ? item : 'a nested value'}`).join(', ')}}`;
   return 'a list';
 };
 
@@ -1019,11 +1017,9 @@ const checkTokens = (input: WiringInput): { failures: Failure[]; count: number }
     const where = baseName(workflow.file);
     if (mentions(workflow.root, 'secrets.'))
       failures.push({ condition: 'permissions', message: `${where} uses a secrets. expression` });
-    const outside = [...workflow.root.entries()]
-      .filter(([key]) => key !== 'jobs')
-      .map(([, value]) => value);
+    const outside = [...workflow.root].filter(([key]) => key !== 'jobs').map(([, value]) => value);
     const jobLevel = workflow.jobs.map(
-      (job) => new Map([...job.map.entries()].filter(([key]) => key !== 'steps')),
+      (job) => new Map([...job.map].filter(([key]) => key !== 'steps')),
     );
     for (const value of [...outside, ...jobLevel]) {
       if (mentions(value, 'GH_TOKEN') || mentions(value, 'github.token')) {
@@ -1038,7 +1034,7 @@ const checkTokens = (input: WiringInput): { failures: Failure[]; count: number }
       const missing = calls.filter(
         (step) => asText(asMapping(step.get('env')).get('GH_TOKEN')) !== JOB_TOKEN,
       );
-      if (TOKEN_REQUIRED_JOBS.includes(job.id) && (calls.length === 0 || missing.length > 0)) {
+      if (TOKEN_REQUIRED_JOBS.has(job.id) && (calls.length === 0 || missing.length > 0)) {
         failures.push({
           condition: 'permissions',
           message: `${where} job ${job.id}: its runner call has no GH_TOKEN: ${JOB_TOKEN}`,
@@ -1048,9 +1044,7 @@ const checkTokens = (input: WiringInput): { failures: Failure[]; count: number }
         (candidate) => mentions(candidate, 'GH_TOKEN') || mentions(candidate, 'github.token'),
       )) {
         const allowed =
-          TOKEN_JOBS.includes(job.id) &&
-          callTag(step) !== null &&
-          !mentions(step.get('run'), 'token');
+          TOKEN_JOBS.has(job.id) && callTag(step) !== null && !mentions(step.get('run'), 'token');
         if (allowed) count += 1;
         else
           failures.push({
