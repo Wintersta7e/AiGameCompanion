@@ -281,6 +281,7 @@ pub(crate) struct Refusal {
 const GAME_CHANGED: &str = "The game changed -- ask again.";
 const NOTHING_TO_RECAP: &str = "There is nothing in this chat to recap yet.";
 const CHAT_BUSY: &str = "Wait for the current answer to finish.";
+const TRANSLATION_STOPPED: &str = "The translation was stopped.";
 const RECAP_NO_SHOT: &str =
     "A recap can't include a screenshot. Remove the screenshot to ask where you were.";
 
@@ -461,14 +462,16 @@ impl AiState {
         }
     }
 
-    /// Cancel `request_id` in whichever lane runs it (Stop button).
+    /// Cancel chat request `request_id` if it still runs (Stop button). Only
+    /// the chat lane: a translation is numbered by its screenshot, so the two
+    /// lanes can hold the same number.
     pub(crate) fn cancel(&self, request_id: u64) {
-        for slot in [&self.chat, &self.translate] {
-            let mut guard = slot.lock();
-            if let Some(active) = guard.take_if(|active| active.request_id == request_id) {
-                active.handle.abort();
-                return;
-            }
+        let running = self
+            .chat
+            .lock()
+            .take_if(|active| active.request_id == request_id);
+        if let Some(active) = running {
+            active.handle.abort();
         }
     }
 
@@ -1191,6 +1194,26 @@ pub(crate) const fn translate_gate(
     }
 }
 
+/// Run `work` as the translate lane's request and return its result, so that
+/// quitting ends it. A newer translation, or the quit, stops it: `Err`.
+async fn in_translate_lane<T: Send + 'static>(
+    ai: &AiState,
+    request_id: u64,
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    install_in(&ai.translate, request_id, false, || {
+        tauri::async_runtime::spawn(async move {
+            // A receiver that is gone no longer wants the result.
+            drop(tx.send(work.await));
+        })
+    })
+    .map_err(|LaneBusy| TRANSLATION_STOPPED.to_owned())?;
+    let result = rx.await;
+    release_in(&ai.translate, request_id);
+    result.map_err(|_stopped| TRANSLATION_STOPPED.to_owned())
+}
+
 /// Translate any foreign text in the held translate screenshot `shot_id` to
 /// English via Gemini. A one-shot call, independent of the chat request slot.
 /// The screenshot is claimed first: a refusal sends nothing and keeps it held.
@@ -1247,20 +1270,23 @@ pub(crate) async fn translate_held(app: &AppHandle, shot_id: u64) -> Result<Tran
         }],
         None,
     );
-    let mut out = String::new();
-    let streamed = gemini::stream(
-        &messages,
-        &system,
-        Some(screenshot),
-        &model,
-        &cfg.api_key,
-        |chunk| {
-            out.push_str(&chunk);
-            Ok(())
-        },
-    )
-    .await;
-    translation_outcome(&out, streamed)
+    let work = async move {
+        let mut out = String::new();
+        let streamed = gemini::stream(
+            &messages,
+            &system,
+            Some(screenshot),
+            &model,
+            &cfg.api_key,
+            |chunk| {
+                out.push_str(&chunk);
+                Ok(())
+            },
+        )
+        .await;
+        translation_outcome(&out, streamed)
+    };
+    in_translate_lane(&app.state::<AiState>(), shot_id, work).await?
 }
 
 /// A translation as the overlay shows it: the text, and why it ended early
@@ -1967,12 +1993,16 @@ mod tests {
             }
         }
 
-        fn spawn(&self) -> tauri::async_runtime::JoinHandle<()> {
+        fn work(&self) -> impl Future<Output = ()> + Send + use<> {
             let guard = SetOnDrop(std::sync::Arc::clone(&self.dropped));
-            tauri::async_runtime::spawn(async move {
+            async move {
                 let _guard = guard;
                 std::future::pending::<()>().await;
-            })
+            }
+        }
+
+        fn spawn(&self) -> tauri::async_runtime::JoinHandle<()> {
+            tauri::async_runtime::spawn(self.work())
         }
 
         fn is_dropped(&self) -> bool {
@@ -2038,14 +2068,14 @@ mod tests {
 
         install_in(&ai.chat, 4, false, || chat4.spawn()).unwrap();
         ai.cancel(12);
-        println!("chat 4 installed, cancelled translation 12");
+        println!("chat 4 installed, cancelled a finished chat 12");
         assert!(
-            t2.dropped_soon().await,
-            "cancel did not drop translation 12"
+            t2.still_runs().await,
+            "Stop for a finished chat dropped the translation of the same number"
         );
         assert!(
             chat4.still_runs().await,
-            "cancelling a translation dropped chat 4"
+            "cancelling chat 12 dropped chat 4"
         );
 
         let (chat5, chat6) = (Pending::new(), Pending::new());
@@ -2069,6 +2099,7 @@ mod tests {
         assert_eq!(spawned, 0, "a refused install spawned its request");
         assert!(chat6.still_runs().await, "a refused install dropped chat 6");
 
+        release_in(&ai.translate, 12);
         let t3 = Pending::new();
         let accepted = install_in(&ai.translate, 13, true, || {
             spawned += 1;
@@ -2079,12 +2110,36 @@ mod tests {
         assert_eq!(spawned, 1, "an accepted install did not spawn its request");
 
         ai.cancel(6);
-        ai.cancel(13);
         assert!(chat6.dropped_soon().await, "cancel did not drop chat 6");
-        assert!(
-            t3.dropped_soon().await,
-            "cancel did not drop translation 13"
-        );
+        assert!(t3.still_runs().await, "cancelling chat 6 dropped 13");
+    }
+
+    #[test]
+    fn quitting_stops_a_translation_and_a_finished_one_leaves_its_lane() {
+        let ai = std::sync::Arc::new(AiState::default());
+        let done = tauri::async_runtime::block_on(in_translate_lane(&ai, 1, async { 7 }));
+        println!("a finished translation: {done:?}");
+        assert_eq!(done, Ok(7));
+        assert!(ai.translate.lock().is_none(), "it kept its lane");
+
+        let translation = Pending::new();
+        let (lane, work) = (std::sync::Arc::clone(&ai), translation.work());
+        let waiting =
+            tauri::async_runtime::spawn(async move { in_translate_lane(&lane, 2, work).await });
+        for _ in 0..500 {
+            if ai.translate.lock().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        ai.stop_for_exit(None);
+
+        let dropped = translation.is_dropped();
+        println!("after quit: translation dropped {dropped}");
+        assert!(dropped, "quitting left the translation running");
+        let result = tauri::async_runtime::block_on(waiting).unwrap();
+        assert_eq!(result, Err(TRANSLATION_STOPPED.to_owned()));
     }
 
     #[test]
