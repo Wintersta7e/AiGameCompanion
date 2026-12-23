@@ -82,6 +82,15 @@ pub(crate) struct CliConfig {
     pub codex_workdir: String,
 }
 
+/// The CLIs a request may run.
+pub(super) struct Clis {
+    /// What detection found.
+    pub found: CliConfig,
+    /// Starts the CLI of a name on the PATH: `native_command`, but for a
+    /// test's stand-in.
+    pub native: fn(&str) -> std::process::Command,
+}
+
 /// Which content the parser decoded from one CLI stdout line.
 #[derive(Debug, PartialEq, Eq)]
 enum Parsed {
@@ -434,7 +443,7 @@ fn has_version_line(stdout: &[u8]) -> bool {
 }
 
 /// The command that runs the CLI `name` from the Windows PATH.
-fn native_command(name: &str) -> std::process::Command {
+pub(super) fn native_command(name: &str) -> std::process::Command {
     #[cfg(windows)]
     if let Some(path) = std::env::var_os("PATH") {
         return native_command_in(name, &path);
@@ -1024,7 +1033,7 @@ fn claude_wsl_script(model: &str, system_prompt: &str) -> String {
 /// Stream a Claude response by spawning the Claude CLI in stream-json mode.
 /// In WSL the prompt goes through a file in `files_dir` (see `run_in_wsl`).
 pub(super) async fn stream_claude<F>(
-    cfg: &CliConfig,
+    clis: &Clis,
     model: &str,
     system_prompt: &str,
     messages: &[ChatMessage],
@@ -1035,17 +1044,17 @@ pub(super) async fn stream_claude<F>(
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
-    if !cfg.claude.is_available() {
+    if !clis.found.claude.is_available() {
         return Err("Claude CLI is not available on this system.".to_owned());
     }
     validate_model_name(model)?;
 
     let run = CliRun::plain("Claude", build_claude_input(messages, screenshot));
-    if cfg.claude == CliMode::Wsl {
+    if clis.found.claude == CliMode::Wsl {
         let claude = claude_wsl_script(model, system_prompt);
         return run_in_wsl(&claude, None, files_dir, run, on_chunk, parse_claude_line).await;
     }
-    let mut cmd = Command::from(native_command("claude"));
+    let mut cmd = Command::from((clis.native)("claude"));
     cmd.args(claude_args(model, system_prompt));
     run_cli(&mut cmd, run, on_chunk, parse_claude_line).await
 }
@@ -1094,7 +1103,7 @@ where
 /// is no folder) the request ends with an error before Codex is spawned. In
 /// WSL the prompt goes through a file in `shots_dir` too (see `run_in_wsl`).
 pub(super) async fn stream_codex<F>(
-    cfg: &CliConfig,
+    clis: &Clis,
     system_prompt: &str,
     messages: &[ChatMessage],
     shots_dir: Option<&std::path::Path>,
@@ -1104,7 +1113,7 @@ pub(super) async fn stream_codex<F>(
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
-    if !cfg.codex.is_available() {
+    if !clis.found.codex.is_available() {
         return Err("Codex CLI is not available on this system.".to_owned());
     }
 
@@ -1116,9 +1125,9 @@ where
         .as_ref()
         .map(|temp| temp.path.to_string_lossy().into_owned());
 
-    let work_dir = cfg.codex_workdir.as_str();
+    let work_dir = clis.found.codex_workdir.as_str();
     let run = CliRun::plain("Codex", build_codex_input(system_prompt, messages));
-    let result = if cfg.codex == CliMode::Wsl {
+    let result = if clis.found.codex == CliMode::Wsl {
         let codex = codex_wsl_script(work_dir);
         run_in_wsl(
             &codex,
@@ -1130,7 +1139,7 @@ where
         )
         .await
     } else {
-        let mut cmd = Command::from(native_command("codex"));
+        let mut cmd = Command::from((clis.native)("codex"));
         cmd.args(codex_args(work_dir, image.as_deref()));
         run_cli(&mut cmd, run, on_chunk, parse_codex_line).await
     };
@@ -1640,7 +1649,7 @@ fn not_started_message(label: &str, stderr_tail: &[String]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A stand-in for `wsl.exe`, used by every `wsl_exec` on this thread.
@@ -1662,7 +1671,7 @@ mod tests {
     }
 
     /// Puts a fake `wsl.exe` in place on this thread until it is dropped.
-    struct FakeWslGuard(std::path::PathBuf);
+    pub(in crate::ai) struct FakeWslGuard(std::path::PathBuf);
 
     impl Drop for FakeWslGuard {
         fn drop(&mut self) {
@@ -1674,7 +1683,7 @@ mod tests {
     /// Install a fake `wsl.exe` running `unix` (a `sh` script body) or, on
     /// Windows, `windows` (a batch file body). It gets the real arguments,
     /// starting with `--exec`.
-    fn install_fake_wsl(name: &str, unix: &str, windows: &str) -> FakeWslGuard {
+    pub(in crate::ai) fn install_fake_wsl(name: &str, unix: &str, windows: &str) -> FakeWslGuard {
         let dir = fresh_dir(&format!("fake-wsl-{name}"));
         // On Unix the script is run by `sh`, not executed itself: a child
         // another test forks while this file is open for writing keeps it
@@ -1769,6 +1778,23 @@ mod tests {
             workdir.as_deref(),
             Some("/srv/probe-home/.cache/aigc-codex-workdir")
         );
+    }
+
+    /// Codex works in a folder under this home, so only an absolute path from a
+    /// lookup that succeeded counts as one.
+    #[test]
+    fn a_doubtful_wsl_home_is_no_home() {
+        for (name, unix, windows) in [
+            ("home-relative", "echo probe-home", "echo probe-home"),
+            (
+                "home-failed",
+                "echo /srv/probe-home; exit 1",
+                "echo /srv/probe-home\r\nexit /b 1",
+            ),
+        ] {
+            let _fake = install_fake_wsl(name, unix, windows);
+            assert_eq!(wsl_home(std::time::Duration::from_secs(10)), None, "{name}");
+        }
     }
 
     /// The version probe answers; only the home lookup (`--exec sh ...`) hangs.
@@ -1875,15 +1901,18 @@ mod tests {
     /// Ask the fake WSL's Codex one question; returns the result and the answer.
     #[cfg(unix)]
     async fn ask_codex_in_wsl(root: &std::path::Path) -> (Result<(), String>, String) {
-        let cfg = CliConfig {
-            claude: CliMode::Unavailable,
-            codex: CliMode::Wsl,
-            codex_workdir: "/work".to_owned(),
+        let clis = Clis {
+            found: CliConfig {
+                claude: CliMode::Unavailable,
+                codex: CliMode::Wsl,
+                codex_workdir: "/work".to_owned(),
+            },
+            native: native_command,
         };
         let messages = [msg("user", "QUESTION-TEXT")];
         let mut chunks = Vec::new();
         let result = stream_codex(
-            &cfg,
+            &clis,
             "SYSTEM-TEXT",
             &messages,
             Some(&root.join("files")),
@@ -1921,6 +1950,18 @@ mod tests {
         assert!(captured.contains("QUESTION-TEXT"), "{captured:?}");
         assert!(captured.contains("SYSTEM-TEXT"), "{captured:?}");
         assert_eq!(left_files(&root), Vec::<std::path::PathBuf>::new());
+    }
+
+    /// A CLI that fails in WSL says why in its own words; the `logout` the login
+    /// shell prints after it is not one of them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_failing_in_wsl_is_quoted_without_the_shell() {
+        const FAILING: (&str, &str) = ("codex", "echo 'Not signed in.' >&2\nexit 1");
+        let (_fake, root) = install_profiled_wsl("failing", "", &[FAILING]);
+        let (result, answer) = ask_codex_in_wsl(&root).await;
+        assert_eq!(result, Err("Codex CLI failed: Not signed in.".to_owned()));
+        assert_eq!(answer, "");
     }
 
     /// A profile that reads stdin gets the script, never the chat.
@@ -1986,7 +2027,8 @@ mod tests {
 
     /// Only a CLI that prints its own version line counts as installed: a
     /// shell that ran nothing, or a CLI that printed nothing, also ends with 0.
-    /// The last profile prints at every prompt, as some distributions' do.
+    /// One profile prints at every prompt, as some distributions' do, and the
+    /// last a long banner before the marker.
     #[cfg(unix)]
     #[test]
     fn detection_needs_the_version_line() {
@@ -1994,7 +2036,12 @@ mod tests {
         const SILENT: &str = "aigc-test-silent-cli";
         let limit = std::time::Duration::from_secs(10);
         let clis = [(VERSIONED, "echo 'cli 1.0'"), (SILENT, "exit 0")];
-        for profile in ["exec sh\n", "", "PROMPT_COMMAND='printf noise'\n"] {
+        for profile in [
+            "exec sh\n",
+            "",
+            "PROMPT_COMMAND='printf noise'\n",
+            "printf '%05000d\\n' 0\n",
+        ] {
             let (_fake, _) = install_profiled_wsl("detect", profile, &clis);
             let found = [NO_CODEX, SILENT, VERSIONED].map(|name| detect_cli(name, limit));
             println!("profile {profile:?}: {found:?}");
@@ -2894,6 +2941,43 @@ mod tests {
         );
     }
 
+    /// A CLI that ends well but prints nothing gave no answer: the user is told,
+    /// and the log says that its exit was not the reason.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_exits_well_without_an_answer_is_logged_as_such() {
+        let buf = captured_log();
+        let mut cmd = Command::new("true");
+        let result = run_cli(
+            &mut cmd,
+            CliRun::plain("Mute", String::new()),
+            |_| Ok(()),
+            parse_codex_line,
+        )
+        .await;
+        let log = buf.text();
+        println!("result: {result:?}\nlog:\n{log}");
+        assert_eq!(
+            result,
+            Err("Mute CLI produced no output. Check the launcher log.".to_owned())
+        );
+        assert!(
+            log.contains("Mute CLI failed: exited with no answer, 0 stderr line(s)"),
+            "the log does not say how the CLI ended"
+        );
+    }
+
+    /// A CLI whose exit cannot be read is a failure even after some text: the
+    /// answer may be cut.
+    #[test]
+    fn a_cli_whose_exit_is_unknown_is_a_failure() {
+        let unknown = Err(std::io::Error::other("no such child"));
+        assert_eq!(
+            request_outcome("Codex", unknown, true, &[], 0),
+            Err("Failed to wait for Codex CLI: no such child".to_owned())
+        );
+    }
+
     /// A chat line longer than the part of a stderr line that is kept is still
     /// known as the prompt's when the CLI echoes it.
     #[cfg(unix)]
@@ -2942,6 +3026,27 @@ mod tests {
             log.contains("Probe wrote 1 stderr line(s)"),
             "the stderr line count is logged"
         );
+    }
+
+    /// An answer far longer than usual, but under the cap, arrives whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_cli_answer_arrives_whole() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 1500000 /dev/zero | tr '\\0' a"]);
+        let mut text = String::new();
+        let result = run_cli(
+            &mut cmd,
+            CliRun::plain("Codex", String::new()),
+            |chunk| {
+                text.push_str(&chunk);
+                Ok(())
+            },
+            parse_codex_line,
+        )
+        .await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(text.trim_end().len(), 1_500_000);
     }
 
     #[cfg(unix)]

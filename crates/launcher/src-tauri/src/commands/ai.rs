@@ -43,8 +43,8 @@ pub(crate) fn available_providers(
     clippy::too_many_arguments,
     reason = "a Tauri command takes each IPC argument as its own parameter"
 )]
-pub(crate) fn ask_sage(
-    app: AppHandle,
+pub(crate) fn ask_sage<R: tauri::Runtime>(
+    app: AppHandle<R>,
     request_id: u64,
     conversation_id: u64,
     provider: Provider,
@@ -107,7 +107,7 @@ pub(crate) async fn translate_screen(
     app: AppHandle,
     shot_id: u64,
 ) -> Result<crate::ai::Translation, String> {
-    crate::ai::translate_held(&app, shot_id).await
+    crate::ai::translate_held(&app, crate::ai::Providers::SHIPPED, shot_id).await
 }
 
 /// Store (or clear, when empty) the Gemini API key in OS secret storage. Returns
@@ -155,7 +155,120 @@ pub(crate) async fn recheck_clis(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::{GameInfo, OverlayState};
+    use crate::shots::{Prepared, ShotSlot, ShotStore};
     use tauri::Listener as _;
+
+    /// A refused question tells the page so, once and why, and says that its
+    /// screenshot did not go; that screenshot is still held.
+    #[test]
+    fn a_refused_question_is_answered_and_keeps_its_screenshot() {
+        // No window has the handle 0, so that target counts as closed.
+        let closed = GameInfo {
+            exe: "Lanternfall.exe".to_owned(),
+            linked: true,
+            ..GameInfo::default()
+        };
+        for (stored, reason) in [
+            (None, crate::overlay::NO_LINKED_GAME),
+            (Some(closed), crate::shots::WINDOW_CLOSED),
+        ] {
+            let app = tauri::test::mock_app();
+            app.manage(OverlayState::default());
+            *app.state::<OverlayState>().target() = stored;
+            app.manage(AiState::default());
+            let shots = ShotStore::default();
+            let prepared = Prepared {
+                png: vec![7; 4],
+                width: 2,
+                height: 1,
+            };
+            shots
+                .complete(shots.begin(ShotSlot::Chat), (0, 0), None, prepared)
+                .unwrap()
+                .unwrap();
+            // The first screenshot of a store has the id 1.
+            let shot = 1;
+            app.manage(shots);
+            let (tx, events) = std::sync::mpsc::channel();
+            let channel = Channel::new(move |body| {
+                tx.send(body.deserialize::<serde_json::Value>()?).unwrap();
+                Ok(())
+            });
+
+            let started = ask_sage(
+                app.handle().clone(),
+                7,
+                8,
+                Provider::Claude,
+                channel,
+                "Where next?".to_owned(),
+                Some(shot),
+                false,
+                false,
+                false,
+            );
+            let events: Vec<_> = events.try_iter().collect();
+            println!("started: {started}, events: {events:?}");
+            assert!(!started, "a refused question counted as sent");
+            assert_eq!(events.len(), 1, "one event ends the request");
+            assert_eq!(events[0]["kind"], "error");
+            assert_eq!(events[0]["message"], reason);
+            assert_eq!(events[0]["requestId"], 7);
+            assert_eq!(events[0]["conversationId"], 8);
+            assert!(
+                app.state::<ShotStore>().png(shot).is_some(),
+                "the screenshot of a refused question was given up"
+            );
+        }
+    }
+
+    /// The pages get what the app holds, their hints switch is stored, and Stop
+    /// ends the request that runs.
+    #[test]
+    fn the_small_commands_reach_the_app_state() {
+        use crate::commands::{games::get_games, settings};
+        let dir = std::env::temp_dir().join(format!("aigc-test-small-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher-state.json");
+        std::fs::write(
+            &path,
+            r#"{"games":[{"id":"g1","name":"Foo","source":"manual"}],
+                "settings":{"gemini_model":"gemini-x","hints_first":true}}"#,
+        )
+        .unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(AppState::load(path.clone()));
+        let taken = vec!["Ctrl+Shift+T".to_owned()];
+        app.manage(settings::HotkeyStatus(parking_lot::Mutex::new(
+            taken.clone(),
+        )));
+        app.manage(AiState::default());
+
+        let names: Vec<_> = get_games(app.state()).into_iter().map(|g| g.name).collect();
+        assert_eq!(names, ["Foo"]);
+        assert_eq!(settings::get_settings(app.state()).gemini_model, "gemini-x");
+        assert_eq!(settings_model(&app.state()), "gemini-x");
+        assert_eq!(settings::hotkey_status(app.state()), taken);
+
+        settings::set_hints_first(false, app.state()).unwrap();
+        let next_start = AppState::load(path);
+        assert!(!next_start.launcher.lock().settings.hints_first);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let (alive, ended) = std::sync::mpsc::channel::<()>();
+        let request = tauri::async_runtime::spawn(async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        });
+        app.state::<AiState>().run_chat(7, request);
+        cancel_sage(app.state(), 7);
+        assert_eq!(
+            ended.recv_timeout(std::time::Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the request still runs"
+        );
+    }
 
     #[test]
     fn a_refused_provider_pick_announces_no_change() {

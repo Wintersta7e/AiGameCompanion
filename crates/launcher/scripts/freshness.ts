@@ -64,10 +64,24 @@ interface Row {
   readonly counted: boolean | null;
 }
 
+// What a report is made from; the self-test hands in its own.
+interface Inputs {
+  readonly root: string;
+  readonly today: string;
+  // The GitHub token; '' when there is none.
+  readonly token: string;
+  readonly fetch: (url: URL, init: RequestInit) => Promise<Response>;
+}
+
+interface Report {
+  // The table and the count line, for the terminal and for the job summary.
+  readonly out: string;
+  readonly summary: string;
+  readonly code: number;
+}
+
 // A failed read or query; its message is the row's reason.
 class Unanswered extends Error {}
-
-const root = path.resolve(import.meta.dirname, '..', '..', '..');
 
 const errorCode = (error: unknown): string => {
   if (error instanceof Error && 'code' in error && typeof error.code === 'string')
@@ -78,7 +92,7 @@ const errorCode = (error: unknown): string => {
 };
 
 // An absent file and an unreadable one give different reasons.
-const readRepoFile = (file: string): string => {
+const readRepoFile = ({ root }: Inputs, file: string): string => {
   try {
     return readFileSync(path.join(root, file), 'utf8');
   } catch (error: unknown) {
@@ -89,17 +103,16 @@ const readRepoFile = (file: string): string => {
   }
 };
 
-const fetchText = async (url: string): Promise<string> => {
+const fetchText = async (inputs: Inputs, url: string): Promise<string> => {
   const target = new URL(url);
   const headers: Record<string, string> = { 'User-Agent': 'pin-freshness-report' };
-  const token = process.env['GH_TOKEN'] ?? '';
   if (target.hostname === 'api.github.com') {
     headers['Accept'] = 'application/vnd.github+json';
-    if (token !== '') headers['Authorization'] = `Bearer ${token}`;
+    if (inputs.token !== '') headers['Authorization'] = `Bearer ${inputs.token}`;
   }
   let response: Response;
   try {
-    response = await fetch(target, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await inputs.fetch(target, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (error: unknown) {
     throw new Unanswered(`${target.hostname} did not answer (${errorCode(error)})`);
   }
@@ -113,8 +126,8 @@ const fetchText = async (url: string): Promise<string> => {
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const fetchJson = async (url: string): Promise<unknown> => {
-  const text = await fetchText(url);
+const fetchJson = async (inputs: Inputs, url: string): Promise<unknown> => {
+  const text = await fetchText(inputs, url);
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -155,13 +168,15 @@ const failed = (pin: string, pinned: string, error: unknown): Row => {
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const VERSION = /^\d+\.\d+\.\d+$/u;
 
-const rustRow = async (today: string): Promise<Row> => {
+const rustRow = async (inputs: Inputs): Promise<Row> => {
   let pinned = '-';
   try {
-    const channel = /^channel\s*=\s*"([^"]+)"/mu.exec(readRepoFile('rust-toolchain.toml'))?.[1];
+    const channel = /^channel\s*=\s*"([^"]+)"/mu.exec(
+      readRepoFile(inputs, 'rust-toolchain.toml'),
+    )?.[1];
     if (channel === undefined) throw new Unanswered('rust-toolchain.toml has no channel line');
     pinned = channel;
-    const text = await fetchText(RUST_CHANNEL);
+    const text = await fetchText(inputs, RUST_CHANNEL);
     // The file's first version line is cargo's; rustc's is under [pkg.rustc].
     const start = text.indexOf('\n[pkg.rustc]\n');
     const rustc = start === -1 ? '' : (text.slice(start + 1).split(/\n\[/u, 1)[0] ?? '');
@@ -169,19 +184,22 @@ const rustRow = async (today: string): Promise<Row> => {
     const date = /^date = "([^"]+)"/mu.exec(text.split(/\n\[/u, 1)[0] ?? '')?.[1] ?? '';
     if (!VERSION.test(newest) || !DATE.test(date))
       throw new Unanswered('the stable channel file has no rustc version or date');
-    return compared('Rust', pinned, newest, date, today, '');
+    return compared('Rust', pinned, newest, date, inputs.today, '');
   } catch (error: unknown) {
     return failed('Rust', pinned, error);
   }
 };
 
-const nodeRow = async (today: string): Promise<Row> => {
+const nodeRow = async (inputs: Inputs): Promise<Row> => {
   let pinned = '-';
   try {
-    pinned = readRepoFile('.nvmrc').trim();
+    pinned = readRepoFile(inputs, '.nvmrc').trim();
     const major = /^v?(\d+)/u.exec(pinned)?.[1];
     if (major === undefined) throw new Unanswered('.nvmrc holds no version');
-    const [index, schedule] = await Promise.all([fetchJson(NODE_INDEX), fetchJson(NODE_SCHEDULE)]);
+    const [index, schedule] = await Promise.all([
+      fetchJson(inputs, NODE_INDEX),
+      fetchJson(inputs, NODE_SCHEDULE),
+    ]);
     const entry = (Array.isArray(index) ? (index as unknown[]) : [])
       .filter(isRecord)
       .find(
@@ -193,34 +211,39 @@ const nodeRow = async (today: string): Promise<Row> => {
     const end = isRecord(line) && typeof line['end'] === 'string' ? line['end'] : '';
     if (!VERSION.test(newest) || !DATE.test(date) || !DATE.test(end))
       throw new Unanswered(`nodejs.org lists no v${major} release or end-of-life date`);
-    const note = `end of life ${end}, in ${String(daysBetween(today, end))} days`;
-    return compared('Node', pinned, newest, date, today, note);
+    const note = `end of life ${end}, in ${String(daysBetween(inputs.today, end))} days`;
+    return compared('Node', pinned, newest, date, inputs.today, note);
   } catch (error: unknown) {
     return failed('Node', pinned, error);
   }
 };
 
-const toolFile = (): ReadonlyMap<string, string> =>
+const toolFile = (inputs: Inputs): ReadonlyMap<string, string> =>
   new Map(
-    readRepoFile('scripts/ci-tools.env')
+    readRepoFile(inputs, 'scripts/ci-tools.env')
       .split('\n')
       .map((line) => /^([A-Z][A-Z0-9_]*)=(\S+)$/u.exec(line.trim()))
       .filter((found) => found !== null)
       .map((found) => [found[1] ?? '', found[2] ?? '']),
   );
 
-const installActionCommit = (): string => {
+const installActionCommit = (inputs: Inputs): string => {
   const commit = /uses: taiki-e\/install-action@([0-9a-f]{40})/u.exec(
-    readRepoFile('.github/workflows/ci.yml'),
+    readRepoFile(inputs, '.github/workflows/ci.yml'),
   )?.[1];
   if (commit === undefined) throw new Unanswered('ci.yml pins no install-action commit');
   return commit;
 };
 
-const manifestNote = async (source: ToolSource, newest: string): Promise<string> => {
+const manifestNote = async (
+  inputs: Inputs,
+  source: ToolSource,
+  newest: string,
+): Promise<string> => {
   if (source.manifest === null) return 'installed by curl with a checksum';
   const manifest = await fetchJson(
-    `https://raw.githubusercontent.com/taiki-e/install-action/${installActionCommit()}/manifests/${source.manifest}.json`,
+    inputs,
+    `https://raw.githubusercontent.com/taiki-e/install-action/${installActionCommit(inputs)}/manifests/${source.manifest}.json`,
   );
   if (!isRecord(manifest)) throw new Unanswered(`the ${source.manifest} manifest is not an object`);
   return Object.hasOwn(manifest, newest)
@@ -229,11 +252,11 @@ const manifestNote = async (source: ToolSource, newest: string): Promise<string>
 };
 
 // The list is newest first; drafts and prereleases are never a pin.
-const newestRelease = async (source: ToolSource): Promise<unknown> => {
+const newestRelease = async (inputs: Inputs, source: ToolSource): Promise<unknown> => {
   const releases = `https://api.github.com/repos/${source.repo}/releases`;
   const prefix = source.tagPrefix;
-  if (prefix === undefined) return fetchJson(`${releases}/latest`);
-  const list = await fetchJson(`${releases}?per_page=30`);
+  if (prefix === undefined) return fetchJson(inputs, `${releases}/latest`);
+  const list = await fetchJson(inputs, `${releases}?per_page=30`);
   const found = (Array.isArray(list) ? (list as unknown[]) : [])
     .filter(isRecord)
     .find(
@@ -247,12 +270,12 @@ const newestRelease = async (source: ToolSource): Promise<unknown> => {
   return found;
 };
 
-const toolRow = async (source: ToolSource, today: string): Promise<Row> => {
+const toolRow = async (inputs: Inputs, source: ToolSource): Promise<Row> => {
   let pinned = '-';
   try {
-    pinned = toolFile().get(source.key) ?? '';
+    pinned = toolFile(inputs).get(source.key) ?? '';
     if (pinned === '') throw new Unanswered(`scripts/ci-tools.env has no ${source.key}`);
-    const release = await newestRelease(source);
+    const release = await newestRelease(inputs, source);
     const tag =
       isRecord(release) && typeof release['tag_name'] === 'string' ? release['tag_name'] : '';
     const published = isRecord(release) ? release['published_at'] : undefined;
@@ -260,17 +283,17 @@ const toolRow = async (source: ToolSource, today: string): Promise<Row> => {
     const date = typeof published === 'string' ? published.slice(0, 10) : '';
     if (newest === '' || !DATE.test(date))
       throw new Unanswered(`${source.repo} has no latest release with a date`);
-    const note = await manifestNote(source, newest);
-    return compared(source.key, pinned, newest, date, today, note);
+    const note = await manifestNote(inputs, source, newest);
+    return compared(source.key, pinned, newest, date, inputs.today, note);
   } catch (error: unknown) {
     return failed(source.key, pinned, error);
   }
 };
 
-const notCheckedRows = (): Row[] => {
+const notCheckedRows = (inputs: Inputs): Row[] => {
   let values: ReadonlyMap<string, string> = new Map();
   try {
-    values = toolFile();
+    values = toolFile(inputs);
   } catch (error: unknown) {
     if (!(error instanceof Unanswered)) throw error;
   }
@@ -286,16 +309,16 @@ const notCheckedRows = (): Row[] => {
 };
 
 // Every runs-on value of every workflow file, once each.
-const runnerLabels = (): string[] => {
+const runnerLabels = (inputs: Inputs): string[] => {
   const dir = '.github/workflows';
   let names: string[];
   try {
-    names = readdirSync(path.join(root, dir)).filter((name) => /\.ya?ml$/u.test(name));
+    names = readdirSync(path.join(inputs.root, dir)).filter((name) => /\.ya?ml$/u.test(name));
   } catch (error: unknown) {
     throw new Unanswered(`${dir} is unreadable (${errorCode(error)})`);
   }
   const labels = names.flatMap((name) =>
-    readRepoFile(`${dir}/${name}`)
+    readRepoFile(inputs, `${dir}/${name}`)
       .matchAll(/^\s*runs-on:\s*(\S+)/gmu)
       .map((found) => found[1] ?? '')
       .toArray(),
@@ -351,16 +374,16 @@ const listingNote = (deprecated: boolean | undefined): string => {
   return deprecated ? 'listed, deprecated' : 'listed';
 };
 
-const runnerRows = async (): Promise<Row[]> => {
+const runnerRows = async (inputs: Inputs): Promise<Row[]> => {
   let labels: string[];
   try {
-    labels = runnerLabels();
+    labels = runnerLabels(inputs);
   } catch (error: unknown) {
     return [failed('runner labels', '-', error)];
   }
   let listed: ReadonlyMap<string, boolean>;
   try {
-    listed = listedLabels(await fetchText(RUNNER_IMAGES));
+    listed = listedLabels(await fetchText(inputs, RUNNER_IMAGES));
   } catch (error: unknown) {
     return labels.map((label) => failed('runner label', label, error));
   }
@@ -398,26 +421,39 @@ const table = (rows: readonly Row[], html: boolean): string =>
     ),
   ].join('\n');
 
-const main = async (): Promise<number> => {
-  const today = new Date().toISOString().slice(0, 10);
-  const authenticated = (process.env['GH_TOKEN'] ?? '') !== '';
-  process.stdout.write(
-    `freshness: GitHub API requests authenticated: ${authenticated ? 'yes' : 'no'}\n`,
-  );
+export const report = async (inputs: Inputs): Promise<Report> => {
   const [rust, node, tools, runners] = await Promise.all([
-    rustRow(today),
-    nodeRow(today),
-    Promise.all(TOOL_SOURCES.map((source) => toolRow(source, today))),
-    runnerRows(),
+    rustRow(inputs),
+    nodeRow(inputs),
+    Promise.all(TOOL_SOURCES.map((source) => toolRow(inputs, source))),
+    runnerRows(inputs),
   ]);
-  const rows = [rust, node, ...tools, ...notCheckedRows(), ...runners];
+  const rows = [rust, node, ...tools, ...notCheckedRows(inputs), ...runners];
   const queried = rows.filter((row) => row.counted !== null).length;
   const counted = rows.filter((row) => row.counted === true).length;
-  const line = `checked ${String(counted)} of ${String(queried)} pins on ${today}`;
-  process.stdout.write(`${table(rows, false)}\n${line}\n`);
-  const summary = process.env['GITHUB_STEP_SUMMARY'] ?? '';
-  if (summary !== '') appendFileSync(summary, `\n${table(rows, true)}\n\n${line}\n`);
-  return counted > 0 ? 0 : 1;
+  const line = `checked ${String(counted)} of ${String(queried)} pins on ${inputs.today}`;
+  return {
+    out: `${table(rows, false)}\n${line}\n`,
+    summary: `\n${table(rows, true)}\n\n${line}\n`,
+    code: counted > 0 ? 0 : 1,
+  };
+};
+
+const main = async (): Promise<number> => {
+  const token = process.env['GH_TOKEN'] ?? '';
+  process.stdout.write(
+    `freshness: GitHub API requests authenticated: ${token === '' ? 'no' : 'yes'}\n`,
+  );
+  const { out, summary, code } = await report({
+    root: path.resolve(import.meta.dirname, '..', '..', '..'),
+    today: new Date().toISOString().slice(0, 10),
+    token,
+    fetch,
+  });
+  process.stdout.write(out);
+  const summaryFile = process.env['GITHUB_STEP_SUMMARY'] ?? '';
+  if (summaryFile !== '') appendFileSync(summaryFile, summary);
+  return code;
 };
 
 if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {

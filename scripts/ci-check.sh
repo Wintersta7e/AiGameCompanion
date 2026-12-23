@@ -1927,6 +1927,8 @@ declare_table() {
 	row name='secret scan' tags=secrets category=both target=any tools=gitleaks,git \
 		count='commits scanned|leaks found|no leaks found|^secret scan: ' zero='([0-9]+) commits scanned' \
 		cmd='source scripts/ci-check.sh && secret_scan_event .'
+	row name='freshness self-test' tags=freshness,workflows category=both target=any tools=node \
+		count='^freshness self-test: ' zero='cases ([0-9]+)' cmd='node crates/launcher/scripts/freshness.selftest.ts'
 	row name='pin freshness report' tags=freshness category=non-blocking target=any tools=node \
 		count='^checked [0-9]+ of [0-9]+ pins' zero='^checked ([0-9]+) of' cmd='node crates/launcher/scripts/freshness.ts'
 	row name='scorecard summary self-test' tags=scorecard,workflows category=both target=any tools=node \

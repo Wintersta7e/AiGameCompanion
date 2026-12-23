@@ -5,6 +5,7 @@
     "scripts/commit-check.selftest.ts!",
     "scripts/commit-check.ts!",
     "scripts/eslint-count-formatter.ts!",
+    "scripts/freshness.selftest.ts!",
     "scripts/freshness.ts!",
     "scripts/hygiene-scan.selftest.ts!",
     "scripts/hygiene-scan.ts!",

@@ -386,7 +386,7 @@ pub(crate) struct GeminiPresence {
 pub(crate) fn gemini_presence() -> GeminiPresence {
     GeminiPresence {
         key: gemini::load_config().is_ok(),
-        file_model: gemini::file_model(),
+        file_model: gemini::file_model(gemini::program_dir().as_deref()),
     }
 }
 
@@ -460,6 +460,12 @@ impl AiState {
             claude_model: cli::DEFAULT_CLAUDE_MODEL.to_owned(),
             openai_model: String::new(),
         }
+    }
+
+    /// Run `handle` as chat request `request_id`.
+    #[cfg(test)]
+    pub(crate) fn run_chat(&self, request_id: u64, handle: tauri::async_runtime::JoinHandle<()>) {
+        install_in(&self.chat, request_id, true, || handle).unwrap();
     }
 
     /// Cancel chat request `request_id` if it still runs (Stop button). Only
@@ -653,7 +659,11 @@ fn admit_and_install(
 /// Admit or refuse a chat request from the overlay and start it. A refusal is
 /// logged and sent on `channel` as its one `error` event. Returns whether the
 /// request started, and so whether its screenshot, if any, went with it.
-pub(crate) fn ask(app: &AppHandle, args: ChatArgs, channel: &Channel<SageEvent>) -> bool {
+pub(crate) fn ask<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    args: ChatArgs,
+    channel: &Channel<SageEvent>,
+) -> bool {
     // Read before the liveness check, which clears a closed window.
     let stored = crate::overlay::stored_game(app);
     let target = crate::overlay::linked_game(app);
@@ -672,7 +682,10 @@ pub(crate) fn ask(app: &AppHandle, args: ChatArgs, channel: &Channel<SageEvent>)
         app.state::<AiState>().inner(),
         store,
         app.state::<ShotStore>().inner(),
-        |head, kind| tauri::async_runtime::spawn(run(worker, provider, head, kind, events, saving)),
+        |head, kind| {
+            let shipped = Providers::SHIPPED;
+            tauri::async_runtime::spawn(run(worker, provider, shipped, head, kind, events, saving))
+        },
     );
     match admission {
         Admission::Started { log } => {
@@ -696,6 +709,25 @@ fn request_model(provider: Provider, available: &ProviderAvailability) -> String
     }
 }
 
+/// What a request reaches its provider through. The app asks through
+/// `SHIPPED` and nothing else; only a test hands over stand-ins.
+#[derive(Clone, Copy)]
+pub(crate) struct Providers<'a> {
+    gemini_endpoint: &'a str,
+    /// Reads the stored Gemini key, called only by a request to Gemini.
+    gemini_key: fn() -> Result<gemini::GeminiConfig, String>,
+    /// Starts the CLI of a name on the PATH.
+    native_cli: fn(&str) -> std::process::Command,
+}
+
+impl Providers<'static> {
+    pub(crate) const SHIPPED: Self = Self {
+        gemini_endpoint: gemini::GEMINI_ENDPOINT,
+        gemini_key: gemini::load_config,
+        native_cli: cli::native_command,
+    };
+}
+
 /// Drive one admitted request end to end: build the system prompt and the
 /// messages, stream the provider with the claimed screenshot (if any) through
 /// a coalescing buffer, leave the lane, save the answer, and only then send
@@ -703,6 +735,7 @@ fn request_model(provider: Provider, available: &ProviderAvailability) -> String
 async fn run<R: tauri::Runtime>(
     app: AppHandle<R>,
     provider: Provider,
+    providers: Providers<'_>,
     head: EventHead,
     kind: RequestKind,
     channel: Channel<SageEvent>,
@@ -753,6 +786,7 @@ async fn run<R: tauri::Runtime>(
         .flatten();
 
     let call = ProviderCall {
+        providers,
         cli_cfg,
         model,
         system_prompt,
@@ -794,7 +828,8 @@ async fn run<R: tauri::Runtime>(
 }
 
 /// What a chat request hands to its provider.
-struct ProviderCall {
+struct ProviderCall<'a> {
+    providers: Providers<'a>,
     cli_cfg: CliConfig,
     model: String,
     system_prompt: String,
@@ -805,11 +840,16 @@ struct ProviderCall {
 }
 
 /// Stream `call`'s answer from `provider`, and from no other, to `on_chunk`.
-async fn ask_provider<F>(provider: Provider, call: ProviderCall, on_chunk: F) -> Result<(), String>
+async fn ask_provider<F>(
+    provider: Provider,
+    call: ProviderCall<'_>,
+    on_chunk: F,
+) -> Result<(), String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
     let ProviderCall {
+        providers,
         cli_cfg,
         model,
         system_prompt,
@@ -817,10 +857,15 @@ where
         png,
         shots,
     } = call;
+    let clis = cli::Clis {
+        found: cli_cfg,
+        native: providers.native_cli,
+    };
     match provider {
         Provider::Gemini => {
-            let cfg = gemini::load_config()?;
+            let cfg = (providers.gemini_key)()?;
             gemini::stream(
+                providers.gemini_endpoint,
                 &messages,
                 &system_prompt,
                 png.as_deref().map(encode_png),
@@ -833,7 +878,7 @@ where
         Provider::Claude => {
             let encoded = png.as_deref().map(encode_png);
             cli::stream_claude(
-                &cli_cfg,
+                &clis,
                 &model,
                 &system_prompt,
                 &messages,
@@ -845,7 +890,7 @@ where
         }
         Provider::Openai => {
             let (dir, png) = (shots.as_deref(), png.as_deref());
-            cli::stream_codex(&cli_cfg, &system_prompt, &messages, dir, png, on_chunk).await
+            cli::stream_codex(&clis, &system_prompt, &messages, dir, png, on_chunk).await
         }
     }
 }
@@ -1255,16 +1300,33 @@ async fn in_translate_lane<T: Send + 'static>(
 /// Translate any foreign text in the held translate screenshot `shot_id` to
 /// English via Gemini. A one-shot call, independent of the chat request slot.
 /// The screenshot is claimed first: a refusal sends nothing and keeps it held.
-pub(crate) async fn translate_held(app: &AppHandle, shot_id: u64) -> Result<Translation, String> {
-    let provider = Provider::Gemini;
+pub(crate) async fn translate_held<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    providers: Providers<'static>,
+    shot_id: u64,
+) -> Result<Translation, String> {
+    // Read before the liveness check, which clears a closed window.
     let stored = crate::overlay::stored_game(app);
     let game = crate::overlay::linked_game(app);
-    let target = crate::shots::capture_target(game.as_ref());
-    let key = gemini::load_config();
+    translate_shot(app, providers, stored.as_ref(), game.as_ref(), shot_id).await
+}
+
+/// `translate_held` for the live linked window `game`; `stored` is the target
+/// as read before it was checked to be alive.
+async fn translate_shot<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    providers: Providers<'static>,
+    stored: Option<&GameInfo>,
+    game: Option<&GameInfo>,
+    shot_id: u64,
+) -> Result<Translation, String> {
+    let provider = Provider::Gemini;
+    let target = crate::shots::capture_target(game);
+    let key = (providers.gemini_key)();
     if let Err(block) = translate_gate(target.is_some(), key.is_ok(), provider.takes_screenshot()) {
         tracing::info!("Translate: refused: {}", block.code());
         return Err(match block {
-            TranslateBlock::NotLinked => crate::shots::missing_target(stored.as_ref()).to_owned(),
+            TranslateBlock::NotLinked => crate::shots::missing_target(stored).to_owned(),
             TranslateBlock::Unavailable => key.err().unwrap_or_default(),
             TranslateBlock::NoScreenshots => format!(
                 "{} can't receive screenshots, so it can't translate.",
@@ -1273,7 +1335,7 @@ pub(crate) async fn translate_held(app: &AppHandle, shot_id: u64) -> Result<Tran
         });
     }
     let cfg = key?;
-    let region = crate::region::linked_region(app, game.as_ref());
+    let region = crate::region::linked_region(app, game);
     let png = app
         .state::<ShotStore>()
         .claim_for_request(
@@ -1298,7 +1360,8 @@ pub(crate) async fn translate_held(app: &AppHandle, shot_id: u64) -> Result<Tran
         .settings
         .gemini_model
         .clone();
-    let model = gemini::resolve_model(&settings_model, &gemini::file_model());
+    let file_model = gemini::file_model(gemini::program_dir().as_deref());
+    let model = gemini::resolve_model(&settings_model, &file_model);
     let (system, messages) = payload(
         PayloadKind::Translate,
         prompt::TRANSLATE_SYSTEM.to_owned(),
@@ -1311,6 +1374,7 @@ pub(crate) async fn translate_held(app: &AppHandle, shot_id: u64) -> Result<Tran
     let work = async move {
         let mut out = String::new();
         let streamed = gemini::stream(
+            providers.gemini_endpoint,
             &messages,
             &system,
             Some(screenshot),
@@ -1824,6 +1888,28 @@ mod tests {
         assert_ne!(availability.gemini_fallback_model, "");
     }
 
+    /// Settings shows where each CLI was found, and nothing for a missing one.
+    #[test]
+    fn availability_names_where_each_cli_was_found() {
+        use cli::CliMode::{Native, Unavailable, Wsl};
+        for (claude, codex, shown) in [
+            (Native, Wsl, ("PATH", "WSL")),
+            (Wsl, Unavailable, ("WSL", "")),
+        ] {
+            let ai = AiState::default();
+            ai.set_cli(CliConfig {
+                claude,
+                codex,
+                codex_workdir: String::new(),
+            });
+            let found = ai.availability("");
+            assert_eq!(
+                (found.claude_where.as_str(), found.openai_where.as_str()),
+                shown
+            );
+        }
+    }
+
     #[test]
     fn a_request_names_its_own_providers_model() {
         let available = ProviderAvailability {
@@ -1924,6 +2010,24 @@ mod tests {
 
     #[test]
     fn every_provider_change_is_announced() {
+        use tauri::Listener as _;
+        let app = tauri::test::mock_app();
+        let (tx, told) = std::sync::mpsc::channel();
+        for label in ["main", "overlay"] {
+            let tx = tx.clone();
+            tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
+                .build()
+                .unwrap()
+                .listen("providers-changed", move |_| tx.send(label).unwrap());
+        }
+        // Named without a call, which the count below would take for a caller.
+        let notify = notify_providers_changed::<tauri::test::MockRuntime>;
+        notify(app.handle());
+        // Listeners run inside the emit, so an event sent is here by now.
+        let mut told: Vec<_> = told.try_iter().collect();
+        told.sort_unstable();
+        assert_eq!(told, ["main", "overlay"], "the windows told");
+
         // Its five callers: CLI detection at startup, set_active_provider,
         // set_gemini_key, recheck_clis, update_settings. The definition is
         // generic, so its name is followed by `<`, not `(`.
@@ -2315,13 +2419,18 @@ mod tests {
 
     /// Hold a chat screenshot of `target(true)` in `shots`; returns its id.
     fn hold_shot(shots: &ShotStore) -> u64 {
+        hold_in(shots, ShotSlot::Chat, (42, 7))
+    }
+
+    /// Hold the first screenshot of `shots`, of the window `of`; returns its id.
+    fn hold_in(shots: &ShotStore, slot: ShotSlot, of: (i64, u32)) -> u64 {
         let prepared = crate::shots::Prepared {
             png: vec![7; 4],
             width: 2,
             height: 1,
         };
         shots
-            .complete(shots.begin(ShotSlot::Chat), (42, 7), None, prepared)
+            .complete(shots.begin(slot), of, None, prepared)
             .unwrap()
             .unwrap();
         assert!(shots.png(1).is_some(), "the screenshot is not held");
@@ -2400,7 +2509,7 @@ mod tests {
             "/../src/lib/components/Overlay.svelte"
         ));
         let (_, rest) = command
-            .split_once("fn ask_sage(")
+            .split_once("fn ask_sage<R: tauri::Runtime>(")
             .expect("commands/ai.rs has no ask_sage");
         let (params, _) = rest.split_once(')').unwrap();
         let names: Vec<String> = params
@@ -2408,7 +2517,7 @@ mod tests {
             .filter_map(|param| param.split_once(':'))
             .filter(|(_, ty)| {
                 let ty = ty.trim();
-                ty != "AppHandle" && !ty.starts_with("State<") && !ty.ends_with("WebviewWindow")
+                ty != "AppHandle<R>" && !ty.starts_with("State<") && !ty.ends_with("WebviewWindow")
             })
             .map(|(name, _)| camel(name.trim()))
             .collect();
@@ -3026,7 +3135,9 @@ mod tests {
                 seen.lock().push(body.deserialize::<serde_json::Value>()?);
                 Ok(())
             });
-            run(app.handle().clone(), provider, head, kind, channel, true).await;
+            // Boxed: the future is large.
+            let worker = app.handle().clone();
+            Box::pin(run(worker, provider, OFFLINE, head, kind, channel, true)).await;
 
             let events = events.lock().clone();
             println!("{provider:?}: {events:?}");
@@ -3040,6 +3151,426 @@ mod tests {
             );
         }
         assert_eq!(fixture.listing(), before, "a failed request was written");
+    }
+
+    // ---------------- a whole answer, from question to saved chat ----------------
+
+    /// Stand-in providers that reach nothing: no key, no CLI, a closed port.
+    const OFFLINE: Providers<'static> = Providers {
+        gemini_endpoint: "http://127.0.0.1:9",
+        gemini_key: || Err("No key here.".to_owned()),
+        native_cli: |_| std::process::Command::new("aigc-test-absent-cli"),
+    };
+
+    /// `OFFLINE`, with a key and Gemini at `endpoint`.
+    fn gemini_at(endpoint: &str) -> Providers<'_> {
+        Providers {
+            gemini_endpoint: endpoint,
+            gemini_key: || {
+                Ok(gemini::GeminiConfig {
+                    api_key: "test-key".to_owned(),
+                })
+            },
+            ..OFFLINE
+        }
+    }
+
+    /// What one request through `run` left behind.
+    struct Outcome {
+        /// Every event the overlay was sent, in order.
+        events: Vec<serde_json::Value>,
+        /// The game's chat as a new launcher start reads it.
+        saved: Vec<SavedExchange>,
+        /// Whether the question went with a screenshot.
+        screenshot: bool,
+        /// Whether the app made its folder for request files.
+        made_folder: bool,
+    }
+
+    impl Outcome {
+        /// The text of the leading `chunk` events, and the one event after them.
+        fn text_and_end(&self) -> (String, &serde_json::Value) {
+            let (end, chunks) = self.events.split_last().expect("no event was sent");
+            assert!(
+                chunks.iter().all(|event| event["kind"] == "chunk"),
+                "an event besides the text came before the last: {:?}",
+                self.events
+            );
+            assert_ne!(end["kind"], "chunk", "no end event: {:?}", self.events);
+            let text = chunks
+                .iter()
+                .map(|event| event["text"].as_str().unwrap())
+                .collect();
+            (text, end)
+        }
+
+        /// Assert the request ended with an error after `text` and saved
+        /// nothing; returns the message.
+        fn failed_after(&self, text: &str) -> &str {
+            let (shown, end) = self.text_and_end();
+            assert_eq!(shown, text, "the text shown before the error");
+            assert_eq!(end["kind"], "error", "{end}");
+            assert_eq!(self.saved, [], "a failed answer was saved");
+            end["message"].as_str().unwrap()
+        }
+    }
+
+    /// A mock app whose local data folder is `dir`, not one of this user's.
+    fn app_storing_in(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        // The identifier is joined to the user's folder; an absolute path
+        // takes that folder's place.
+        dir.to_str()
+            .unwrap()
+            .clone_into(&mut context.config_mut().identifier);
+        let app = tauri::test::mock_builder().build(context).unwrap();
+        assert_eq!(shots_dir(app.handle()), Some(dir.join("shots")));
+        app
+    }
+
+    /// `ask_found` with both CLIs detected on the PATH.
+    async fn ask_through(
+        label: &str,
+        provider: Provider,
+        providers: Providers<'_>,
+        takes: usize,
+    ) -> Outcome {
+        ask_found(cli::CliMode::Native, label, provider, providers, takes).await
+    }
+
+    /// Ask `provider` "Where next?" through `run` after one saved turn, both
+    /// CLIs detected as `found`, with a screenshot unless they are in WSL. The
+    /// overlay takes `takes` events, then is gone.
+    async fn ask_found(
+        found: cli::CliMode,
+        label: &str,
+        provider: Provider,
+        providers: Providers<'_>,
+        takes: usize,
+    ) -> Outcome {
+        let screenshot = found == cli::CliMode::Native;
+        let fixture = Fixture::new(label, 0);
+        let data = fixture.dir.join("data");
+        let app = app_storing_in(&data);
+        app.manage(AppState::load(fixture.dir.join("launcher-state.json")));
+        let ai = AiState::default();
+        ai.set_gemini(GeminiPresence {
+            key: true,
+            file_model: "test-model".to_owned(),
+        });
+        ai.set_cli(CliConfig {
+            claude: found,
+            codex: found,
+            codex_workdir: "work".to_owned(),
+        });
+        let running = Pending::new();
+        install_in(&ai.chat, HEAD.request_id, false, || running.spawn()).unwrap();
+        app.manage(ai);
+        let store = ChatStore::new(Some(fixture.dir.clone()));
+        store.load(&fixture.key, WRITABLE);
+        app.manage(store);
+        let kind = RequestKind::Chat {
+            target: target(true),
+            key: fixture.key.clone(),
+            clear_generation: 0,
+            tail: vec![message("assistant", "You left the camp.")],
+            question: "Where next?".to_owned(),
+            png: screenshot.then(|| vec![1, 2, 3]),
+            recap: false,
+            effective: Effective {
+                search: false,
+                hints: true,
+                shot_id: None,
+            },
+        };
+        let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&events);
+        let channel = Channel::new(move |body| {
+            let mut seen = seen.lock();
+            if seen.len() == takes {
+                return Err(std::io::Error::other("gone").into());
+            }
+            seen.push(body.deserialize::<serde_json::Value>()?);
+            drop(seen);
+            Ok(())
+        });
+        // Boxed: the future is large.
+        let request = Box::pin(run(
+            app.handle().clone(),
+            provider,
+            providers,
+            HEAD,
+            kind,
+            channel,
+            true,
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(60), request)
+            .await
+            .expect("the request never ended");
+        assert!(
+            app.state::<AiState>().chat.lock().is_none(),
+            "the lane is still held"
+        );
+        let next_start = ChatStore::new(Some(fixture.dir.clone()));
+        next_start.load(&fixture.key, WRITABLE);
+        let saved = next_start.show(&fixture.key, WRITABLE).exchanges;
+        let events = events.lock().clone();
+        println!("{label}: {events:?}\n saved {saved:?}");
+        Outcome {
+            events,
+            saved,
+            screenshot,
+            made_folder: data.join("shots").is_dir(),
+        }
+    }
+
+    /// Assert `outcome` is the whole `answer`: shown, ended once and saved.
+    fn check_answered(outcome: &Outcome, provider: Provider, model: &str, answer: &str) {
+        let (shown, end) = outcome.text_and_end();
+        assert_eq!(shown, answer, "{provider:?}: the text shown");
+        assert_eq!(end["kind"], "done", "{provider:?}: {end}");
+        assert_eq!(end["save"], serde_json::json!({ "state": "on" }));
+        let [saved] = outcome.saved.as_slice() else {
+            panic!("{provider:?}: not one saved exchange: {:?}", outcome.saved);
+        };
+        assert_eq!(saved.question, "Where next?", "{provider:?}");
+        assert_eq!(saved.answer, answer, "{provider:?}: the saved answer");
+        assert_eq!(saved.provider, provider);
+        assert_eq!(saved.model, model, "{provider:?}");
+        assert_eq!(saved.screenshot, outcome.screenshot, "{provider:?}");
+    }
+
+    /// The app asks Gemini at Google's own address, whatever a test may hand
+    /// `run`.
+    #[test]
+    fn the_app_asks_gemini_at_its_own_address() {
+        assert_eq!(
+            Providers::SHIPPED.gemini_endpoint,
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+    }
+
+    /// Gemini gets the chat, the screenshot and the key; its text reaches the
+    /// overlay in order, ends once, and is what the saved chat holds.
+    #[tokio::test]
+    async fn a_gemini_answer_is_shown_in_order_and_saved_as_shown() {
+        use gemini::tests::{End, frame, stand_in};
+        let frames = vec![
+            (0, frame("Go ", None)),
+            (100, frame("north, ", None)),
+            (100, frame("then east.", Some("STOP"))),
+        ];
+        let (endpoint, request) = stand_in("200 OK", frames, End::Complete).await;
+        let outcome = ask_through(
+            "gemini_answer",
+            Provider::Gemini,
+            gemini_at(&endpoint),
+            usize::MAX,
+        )
+        .await;
+        check_answered(
+            &outcome,
+            Provider::Gemini,
+            "test-model",
+            "Go north, then east.",
+        );
+        let request = request.await.unwrap();
+        println!("{request}");
+        for part in [
+            "POST /test-model:streamGenerateContent?alt=sse ",
+            "x-goog-api-key: test-key\r\n",
+            "You left the camp.",
+            "Where next?",
+            &encode_png(&[1, 2, 3]),
+        ] {
+            assert!(request.contains(part), "the request lacks {part:?}");
+        }
+    }
+
+    /// A refusal from Gemini is the only event, in Gemini's own words.
+    #[tokio::test]
+    async fn a_gemini_refusal_is_shown_and_saves_nothing() {
+        use gemini::tests::{End, stand_in};
+        let body = br#"{"error":{"message":"Quota used up."}}"#.to_vec();
+        let (endpoint, _request) =
+            stand_in("429 Too Many Requests", vec![(0, body)], End::Complete).await;
+        let outcome = ask_through(
+            "gemini_refusal",
+            Provider::Gemini,
+            gemini_at(&endpoint),
+            usize::MAX,
+        )
+        .await;
+        let message = outcome.failed_after("");
+        assert!(message.contains("HTTP 429"), "{message}");
+        assert!(message.contains("Quota used up."), "{message}");
+    }
+
+    /// An answer whose connection drops keeps its text on screen, says it
+    /// failed and is not saved as if it were whole.
+    #[tokio::test]
+    async fn a_cut_gemini_answer_is_an_error_and_is_not_saved() {
+        use gemini::tests::{End, frame, stand_in};
+        let frames = vec![(0, frame("Go no", None))];
+        let (endpoint, _request) = stand_in("200 OK", frames, End::Cut).await;
+        let outcome = ask_through(
+            "gemini_cut",
+            Provider::Gemini,
+            gemini_at(&endpoint),
+            usize::MAX,
+        )
+        .await;
+        let message = outcome.failed_after("Go no");
+        assert!(message.starts_with("Stream error: "), "{message}");
+    }
+
+    /// Without a key nothing is sent: the reason is the only event.
+    #[tokio::test]
+    async fn a_missing_gemini_key_is_the_answer() {
+        let outcome = ask_through("gemini_no_key", Provider::Gemini, OFFLINE, usize::MAX).await;
+        assert_eq!(outcome.failed_after(""), "No key here.");
+    }
+
+    /// Once the overlay is gone the request ends at the next piece of text,
+    /// long before Gemini is done, and the answer is not saved.
+    #[tokio::test]
+    async fn an_overlay_closed_mid_answer_ends_the_request() {
+        use gemini::tests::{End, frame, stand_in};
+        let frames = vec![
+            (0, frame("Go ", None)),
+            (200, frame("north", None)),
+            (200, frame(", then", None)),
+            (300_000, frame(" east.", Some("STOP"))),
+        ];
+        let (endpoint, _request) = stand_in("200 OK", frames, End::Complete).await;
+        let outcome = ask_through("overlay_gone", Provider::Gemini, gemini_at(&endpoint), 1).await;
+        assert_eq!(outcome.events.len(), 1, "one event before it closed");
+        assert_eq!(outcome.saved, [], "an unseen answer was saved");
+    }
+
+    /// `unix` run by `sh`, or on Windows `windows` run by `cmd.exe`, as a
+    /// stand-in CLI: the arguments the real one gets follow, unread by `cmd`.
+    #[cfg(unix)]
+    fn script(unix: &str, _windows: &str) -> std::process::Command {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", unix]);
+        cmd
+    }
+
+    #[cfg(windows)]
+    fn script(_unix: &str, windows: &str) -> std::process::Command {
+        use std::os::windows::process::CommandExt as _;
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.raw_arg(format!("/d /c {windows}& rem "));
+        cmd
+    }
+
+    /// A stand-in CLI that answers in two lines, in its CLI's own format, once
+    /// it has read the question.
+    fn answering_cli(name: &str) -> std::process::Command {
+        let claude = |text: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"delta":{{"type":"text_delta","text":"{text}"}}}}}}"#
+            )
+        };
+        let (flag, first, second) = match name {
+            "claude" => ("--safe-mode", claude("Go north, "), claude("then east.")),
+            "codex" => (
+                "--ephemeral --ignore-user-config --image=",
+                "Go north,".to_owned(),
+                "then east.".to_owned(),
+            ),
+            other => panic!("no such CLI: {other}"),
+        };
+        script(
+            &format!(
+                "case \"$*\" in *'{flag}'*) ;; *) exit 4;; esac; grep -q 'Where next' || exit 3; \
+                 printf '%s\\n' '{first}' '{second}'"
+            ),
+            &format!("findstr /c:\"Where next\" >nul || exit 3& echo {first}& echo {second}"),
+        )
+    }
+
+    /// Both CLIs get the question; the text they print is shown, and saved with
+    /// the provider and model that gave it. Only Codex reads its screenshot
+    /// from a file, so only it makes the app's folder for one.
+    #[tokio::test]
+    async fn a_cli_answer_is_shown_and_saved_as_shown() {
+        let providers = Providers {
+            native_cli: answering_cli,
+            ..OFFLINE
+        };
+        let claude = ask_through("claude_answer", Provider::Claude, providers, usize::MAX).await;
+        check_answered(
+            &claude,
+            Provider::Claude,
+            cli::DEFAULT_CLAUDE_MODEL,
+            "Go north, then east.",
+        );
+        assert!(!claude.made_folder, "Claude was given a folder");
+        let codex = ask_through("codex_answer", Provider::Openai, providers, usize::MAX).await;
+        check_answered(&codex, Provider::Openai, "", "Go north,\nthen east.\n");
+        assert!(codex.made_folder, "the screenshot was not in the folder");
+    }
+
+    /// A CLI in WSL reads its question from a file in the app's own folder,
+    /// also when no screenshot goes with it.
+    #[tokio::test]
+    async fn a_cli_in_wsl_is_asked_through_the_app_folder() {
+        for (label, provider, model, line, answer) in [
+            (
+                "claude_wsl",
+                Provider::Claude,
+                cli::DEFAULT_CLAUDE_MODEL,
+                r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Go north."}}}"#,
+                "Go north.",
+            ),
+            (
+                "codex_wsl",
+                Provider::Openai,
+                "",
+                "Go north.",
+                "Go north.\n",
+            ),
+        ] {
+            let marker = "__AIGC_STREAM_BEGIN__";
+            let _fake = cli::tests::install_fake_wsl(
+                label,
+                &format!(
+                    "file=$(sed -n \"s/^.*wslpath -u '\\([^']*\\)'.*$/\\1/p\")\n\
+                     grep -q 'Where next' \"$file\" || exit 3\n\
+                     printf '%s\\n' {marker} '{line}'"
+                ),
+                &format!("findstr . >nul\r\necho {marker}\r\necho {line}"),
+            );
+            let outcome = ask_found(cli::CliMode::Wsl, label, provider, OFFLINE, usize::MAX).await;
+            check_answered(&outcome, provider, model, answer);
+            assert!(outcome.made_folder, "{provider:?}: the file was elsewhere");
+        }
+    }
+
+    /// A CLI that ends well without printing an answer is not an empty answer.
+    #[tokio::test]
+    async fn a_cli_that_exits_without_an_answer_says_so() {
+        let providers = Providers {
+            native_cli: |_| script("cat >/dev/null", "findstr . >nul"),
+            ..OFFLINE
+        };
+        for (label, provider, message) in [
+            (
+                "claude_mute",
+                Provider::Claude,
+                "Claude CLI produced no output. Check the launcher log.",
+            ),
+            (
+                "codex_mute",
+                Provider::Openai,
+                "Codex CLI produced no output. Check the launcher log.",
+            ),
+        ] {
+            let outcome = ask_through(label, provider, providers, usize::MAX).await;
+            assert_eq!(outcome.failed_after(""), message);
+        }
     }
 
     #[test]
@@ -3120,6 +3651,69 @@ mod tests {
             assert_eq!(called, 0, "{case}: the store was called");
             assert_eq!(event["kind"], "error", "{case}");
             assert_eq!(event["message"], message, "{case}");
+        }
+    }
+
+    /// A translation refused before it is sent: the lane is free, and the
+    /// screenshot, of the window `of`, is still held.
+    async fn refused_translation<F>(of: (i64, u32), translate: F) -> String
+    where
+        F: AsyncFnOnce(&AppHandle<tauri::test::MockRuntime>, u64) -> Result<Translation, String>,
+    {
+        let app = tauri::test::mock_app();
+        app.manage(crate::overlay::OverlayState::default());
+        app.manage(AiState::default());
+        app.manage(ShotStore::default());
+        let shot = hold_in(&app.state::<ShotStore>(), ShotSlot::Translate, of);
+        let refusal = translate(app.handle(), shot).await.unwrap_err();
+        println!("window {of:?}: {refusal}");
+        assert!(
+            app.state::<ShotStore>().png(shot).is_some(),
+            "{refusal}: the screenshot was given up"
+        );
+        assert!(app.state::<AiState>().translate.lock().is_none());
+        refusal
+    }
+
+    /// Without a linked window nothing is translated, and a window closed
+    /// since it was linked is named as the reason.
+    #[tokio::test]
+    async fn a_translation_needs_the_linked_window() {
+        // No window has the handle 0, so that target counts as closed.
+        let closed = GameInfo {
+            hwnd: 0,
+            ..target(true)
+        };
+        for (stored, reason) in [
+            (None, crate::overlay::NO_LINKED_GAME),
+            (Some(closed), crate::shots::WINDOW_CLOSED),
+        ] {
+            let refusal = refused_translation((0, 7), async |app, shot| {
+                *app.state::<crate::overlay::OverlayState>().target() = stored;
+                Box::pin(translate_held(app, gemini_at("http://127.0.0.1:9"), shot)).await
+            });
+            assert_eq!(refusal.await, reason);
+        }
+    }
+
+    /// Without a key, or with a screenshot that is not the one shown or not of
+    /// the linked window, nothing is sent and the held screenshot stays.
+    #[tokio::test]
+    async fn a_refused_translation_keeps_its_screenshot() {
+        const GONE: &str = "The screenshot is no longer available; nothing was sent.";
+        let keyed = gemini_at("http://127.0.0.1:9");
+        // (providers, window of the held screenshot, ids past it asked for, reason)
+        for (providers, of, past, reason) in [
+            (OFFLINE, (42, 7), 0, "No key here."),
+            (keyed, (42, 7), 1, GONE),
+            (keyed, (43, 7), 0, GONE),
+        ] {
+            let refusal = refused_translation(of, async |app, shot| {
+                let game = target(true);
+                let game = Some(&game);
+                Box::pin(translate_shot(app, providers, game, game, shot + past)).await
+            });
+            assert_eq!(refusal.await, reason);
         }
     }
 

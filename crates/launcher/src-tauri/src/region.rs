@@ -179,7 +179,10 @@ pub(crate) fn stored_region(state: &AppState, key: &str) -> Option<TranslateRegi
 }
 
 /// The region stored for `game`, when it is a linked game with a key.
-pub(crate) fn linked_region(app: &AppHandle, game: Option<&GameInfo>) -> Option<TranslateRegion> {
+pub(crate) fn linked_region<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    game: Option<&GameInfo>,
+) -> Option<TranslateRegion> {
     let key = crate::overlay::game_key(game?)?;
     let state = app.try_state::<AppState>()?;
     stored_region(&state, &key)
@@ -187,7 +190,11 @@ pub(crate) fn linked_region(app: &AppHandle, game: Option<&GameInfo>) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_REGION_PX, PixelRect, RegionError, TranslateRegion, framed, region_to_pixels};
+    use super::{
+        MIN_REGION_PX, PixelRect, RegionError, TranslateRegion, crop, framed, linked_region,
+        region_to_pixels,
+    };
+    use crate::overlay::GameInfo;
     use crate::shots::Frame;
     use std::path::Path;
 
@@ -286,6 +293,54 @@ mod tests {
                 "{case}: bottom right"
             );
         }
+    }
+
+    /// A rect past the frame's right or bottom edge, or without any width, has
+    /// no picture: never a smaller or an empty one.
+    #[test]
+    fn a_rect_outside_the_frame_crops_nothing() {
+        let source = frame(64, 48, None);
+        assert!(crop(&source, BOX).is_some(), "a rect inside the frame");
+        for rect in [
+            PixelRect { x: 9, ..BOX },
+            PixelRect { y: 13, ..BOX },
+            PixelRect { width: 0, ..BOX },
+        ] {
+            let size = crop(&source, rect).map(|f| (f.width, f.height));
+            assert_eq!(size, None, "{rect:?}");
+        }
+    }
+
+    /// The region stored for a game is used for its linked window only.
+    #[test]
+    fn only_a_linked_game_has_its_region() {
+        use tauri::Manager as _;
+        let dir = std::env::temp_dir().join(format!("aigc-test-region-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher-state.json");
+        let stored = r#"{"x":0.25,"y":0.5,"w":0.5,"h":0.25}"#;
+        std::fs::write(
+            &path,
+            format!(r#"{{"game_prefs":{{"library:g1":{{"translate_region":{stored}}}}}}}"#),
+        )
+        .unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(crate::state::AppState::load(path));
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (linked, key, expected) in [
+            (true, "library:g1", Some(region(stored))),
+            (true, "library:g2", None),
+            (false, "library:g1", None),
+        ] {
+            let game = GameInfo {
+                linked,
+                game_key: key.to_owned(),
+                ..GameInfo::default()
+            };
+            let found = linked_region(app.handle(), Some(&game));
+            assert_eq!(found, expected, "linked {linked}, {key}");
+        }
+        assert_eq!(linked_region(app.handle(), None), None, "no game");
     }
 
     #[test]

@@ -1292,7 +1292,7 @@ fn log_expired_at_start(rewritten: usize, deleted: usize, failed: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ai::search::{SearchNote, SearchReport, SearchSource};
     use std::path::Path;
@@ -1316,7 +1316,7 @@ mod tests {
     const LOG_PARAMETER_TYPES: [&str; 5] = ["&ChatHash", "usize", "u32", "u64", "ErrorKind"];
 
     /// A fresh directory per test (process id + label), removed first.
-    fn temp_dir(label: &str) -> PathBuf {
+    pub(crate) fn temp_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "aigc_launcher_chats_{}_{label}",
             std::process::id()
@@ -1326,7 +1326,7 @@ mod tests {
         dir
     }
 
-    fn exchange(question: &str, saved_at: OffsetDateTime) -> SavedExchange {
+    pub(crate) fn exchange(question: &str, saved_at: OffsetDateTime) -> SavedExchange {
         SavedExchange {
             saved_at,
             question: question.to_owned(),
@@ -1348,7 +1348,7 @@ mod tests {
         serde_json::json!({ "key": key, "entries": entries }).to_string()
     }
 
-    fn path_of(dir: &Path, key: &str) -> PathBuf {
+    pub(crate) fn path_of(dir: &Path, key: &str) -> PathBuf {
         chat_file(dir, &file_hash(key))
     }
 
@@ -1995,7 +1995,7 @@ mod tests {
     }
 
     /// A store that loaded and showed `key`'s chat from a file holding `exchanges`.
-    fn store_holding(dir: &Path, key: &str, exchanges: &[SavedExchange]) -> ChatStore {
+    pub(crate) fn store_holding(dir: &Path, key: &str, exchanges: &[SavedExchange]) -> ChatStore {
         store_holding_in(dir, key, exchanges, WRITABLE)
     }
 
