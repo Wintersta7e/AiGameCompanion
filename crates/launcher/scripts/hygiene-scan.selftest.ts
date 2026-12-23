@@ -82,8 +82,8 @@ const makeTree = (c: Context, name: string, files: Tree): string => {
   return dir;
 };
 
-const withFiles = (base: Tree, extra: readonly (readonly [string, TreeFile])[]): Tree =>
-  new Map([...base, ...extra]);
+const defaultTreeWith = (extra: readonly (readonly [string, TreeFile])[]): Tree =>
+  new Map([...DEFAULT_TREE, ...extra]);
 
 const runScan = (
   cwd: string,
@@ -103,8 +103,8 @@ const runScan = (
 // "<file>:<line>: error: <rule> -- <detail>" lines, as hits located by file.
 const scanHits = (out: string): HitLine[] =>
   out.split('\n').flatMap((line) => {
-    const found = /^(.+?):([0-9]+): error: (.+?)(?: -- .*)?$/u.exec(line);
-    return found === null ? [] : [{ location: found[1] ?? '', rule: found[3] ?? '', line }];
+    const found = /^(.+?):(\d+): error: (.+?)(?: -- .*)?$/u.exec(line);
+    return found === null ? [] : { location: found[1] ?? '', rule: found[3] ?? '', line };
   });
 
 const lineOf = (out: string, prefix: string): string =>
@@ -147,11 +147,47 @@ const trapFiles = (c: Context): [string, TreeFile][] =>
     .filter((block) => block.kind === 'trap')
     .map((block) => [`traps/${block.name}.txt`, { text: `${block.text}\n`, exec: false }]);
 
+// Judges one file sample by the hits at its path and by its exempt line.
+const judgeFile = (
+  c: Context,
+  dir: string,
+  block: Block,
+  out: string,
+  hits: readonly HitLine[],
+): void => {
+  const file = one(block, 'path') ?? '';
+  const want = expectsOf(all(block, 'expect'));
+  const suppressed = one(block, 'suppressed');
+  const problems = [
+    judgeHits(
+      want,
+      hits.filter((hit) => hit.location === file),
+    ),
+  ].filter((why) => why !== null);
+  if (
+    suppressed !== undefined &&
+    !lineOf(out, `exempt ${file} from `).endsWith(`: ${suppressed} suppressed`)
+  )
+    problems.push(`the exempt line does not count ${suppressed} suppressed`);
+  // The mode sample is executable on disk: the scan must read the index.
+  if (
+    want.some((expect) => expect.rule === 'script mode') &&
+    (statSync(path.join(dir, file)).mode & 0o100) === 0
+  )
+    problems.push('the sample is not executable on disk');
+  record(
+    c.tally,
+    want.length > 0 || suppressed !== undefined,
+    `file ${block.name}`,
+    problems.length === 0 ? null : problems.join('; '),
+  );
+};
+
 // Every file sample and trap in one repository, scanned with the identity
 // entry set: each block is judged by the hits at its path.
 const planted = (c: Context): void => {
   const blocks = fileBlocks(c);
-  const tree = withFiles(DEFAULT_TREE, [
+  const tree = defaultTreeWith([
     ...blocks.map((block): [string, TreeFile] => [
       one(block, 'path') ?? `notes/${block.name}.txt`,
       { text: `${block.text}\n`, exec: one(block, 'exec') === 'yes' },
@@ -162,34 +198,7 @@ const planted = (c: Context): void => {
   const ran = runScan(dir, ['scan'], { CI_CHECK_IDENTITY: c.entry });
   checkOutput(c, 'the file samples', ran);
   const hits = scanHits(ran.out);
-  for (const block of blocks) {
-    const file = one(block, 'path') ?? '';
-    const want = expectsOf(all(block, 'expect'));
-    const suppressed = one(block, 'suppressed');
-    const problems = [
-      judgeHits(
-        want,
-        hits.filter((hit) => hit.location === file),
-      ),
-    ].filter((why) => why !== null);
-    if (
-      suppressed !== undefined &&
-      !lineOf(ran.out, `exempt ${file} from `).endsWith(`: ${suppressed} suppressed`)
-    )
-      problems.push(`the exempt line does not count ${suppressed} suppressed`);
-    // The mode sample is executable on disk: the scan must read the index.
-    if (
-      want.some((expect) => expect.rule === 'script mode') &&
-      (statSync(path.join(dir, file)).mode & 0o100) === 0
-    )
-      problems.push('the sample is not executable on disk');
-    record(
-      c.tally,
-      want.length > 0 || suppressed !== undefined,
-      `file ${block.name}`,
-      problems.length === 0 ? null : problems.join('; '),
-    );
-  }
+  for (const block of blocks) judgeFile(c, dir, block, ran.out, hits);
   for (const [file] of trapFiles(c)) {
     const count = hits.filter((hit) => hit.location === file).length;
     record(c.tally, false, `the trap ${file}`, count === 0 ? null : `${String(count)} hits`);
@@ -277,7 +286,7 @@ const lineEndings = (c: Context): void => {
     'a repository without line-ending attributes',
     why.length === 0 ? null : why.join('; '),
   );
-  const crlf = withFiles(DEFAULT_TREE, [
+  const crlf = defaultTreeWith([
     ['.gitattributes', { text: '* text=auto eol=lf\n*.bat eol=crlf\n', exec: false }],
     ['samples/run.bat', { text: 'echo sample\r\n', exec: false }],
   ]);
@@ -306,7 +315,7 @@ const copiedHelpers = (c: Context): void => {
     );
     return path.join(tree, 'crates', 'launcher', 'scripts', 'hygiene-scan.ts');
   };
-  const sampleTree = withFiles(DEFAULT_TREE, [
+  const sampleTree = defaultTreeWith([
     ['notes/sample-root.txt', { text: 'Seen in /sample-root/x.\n', exec: false }],
   ]);
   const dir = makeTree(c, 'copied-target', sampleTree);
@@ -397,8 +406,10 @@ const runWrapped = (
   };
 };
 
+const byText = (a: string, b: string): number => a.localeCompare(b);
+
 const sameList = (a: readonly string[], b: readonly string[]): boolean =>
-  [...a].sort().join('\n') === [...b].sort().join('\n');
+  a.toSorted(byText).join('\n') === b.toSorted(byText).join('\n');
 
 const reasons = (items: readonly (string | null)[]): string | null => {
   const found = items.filter((item) => item !== null);
@@ -453,15 +464,14 @@ const shellcheckWrapper = (c: Context): void => {
     .split('\n')
     .filter((line) => line !== '');
   const passing = runWrapped(c, 'shellcheck-passing', 'shellcheck', dir, {});
+  const countLine = `shellcheck: scripts ${String(scripts.length)}`;
   record(
     c.tally,
     false,
     'shellcheck over the tracked scripts',
     reasons([
       passing.ran.status === 0 ? null : `exit ${String(passing.ran.status)}`,
-      passing.ran.out.includes(`shellcheck: scripts ${String(scripts.length)}`)
-        ? null
-        : `no line "shellcheck: scripts ${String(scripts.length)}"`,
+      passing.ran.out.includes(countLine) ? null : `no line "${countLine}"`,
       sameList(passing.list, scripts)
         ? null
         : 'the list handed to shellcheck is not the tracked scripts',
@@ -499,7 +509,7 @@ const STUB_PRETTIER = [
   '',
 ].join('\n');
 
-const PRETTIER_TREE = withFiles(DEFAULT_TREE, [
+const PRETTIER_TREE = defaultTreeWith([
   ['crates/launcher/package.json', { text: '{}\n', exec: false }],
   ['crates/launcher/src-tauri/sample.json', { text: '{}\n', exec: false }],
   ['.github/sample.yml', { text: 'name: sample\n', exec: false }],
@@ -529,24 +539,19 @@ const prettierWrapper = (c: Context): void => {
   const files = ['.github/sample.yml', 'README.md', 'crates/launcher/src-tauri/sample.json'];
   const argv = passing.list;
   const listed = argv.filter((arg) => arg.startsWith('../../'));
+  const wanted = files.map((file) => `../../${file}`);
+  const countLine = `root prettier: files ${String(files.length)}`;
   record(
     c.tally,
     false,
     'prettier over the root text files',
     reasons([
       passing.ran.status === 0 ? null : `exit ${String(passing.ran.status)}`,
-      passing.ran.out.includes(`root prettier: files ${String(files.length)}`)
-        ? null
-        : `no line "root prettier: files ${String(files.length)}"`,
+      passing.ran.out.includes(countLine) ? null : `no line "${countLine}"`,
       argv.includes('--check') ? null : 'no --check',
       argv.join(' ').includes('--config .prettierrc.json') ? null : 'no --config .prettierrc.json',
       argv.includes('--ignore-path=') ? null : 'the ignore file is not turned off',
-      sameList(
-        listed,
-        files.map((file) => `../../${file}`),
-      )
-        ? null
-        : 'the list is not the tracked root text files',
+      sameList(listed, wanted) ? null : 'the list is not the tracked root text files',
     ]),
   );
   const failing = runPrettier(c, 'prettier-failing', PRETTIER_TREE, '1');

@@ -159,7 +159,11 @@ pub(crate) fn checked_link(raw: &str) -> Result<tauri::Url, &'static str> {
     if raw.len() > MAX_LINK_BYTES {
         return Err("The link is too long.");
     }
-    let url = tauri::Url::parse(raw).map_err(|_| "The link is not a web address.")?;
+    let url = tauri::Url::parse(raw).map_err(|e| {
+        // The parse error names the fault, never the link.
+        tracing::warn!("Link not parsed: {e}");
+        "The link is not a web address."
+    })?;
     if url.scheme() != "https" {
         return Err("Only https links can be opened.");
     }

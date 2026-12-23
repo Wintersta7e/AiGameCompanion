@@ -4,7 +4,6 @@
 //! chunk to a caller-supplied callback. The child is spawned
 //! with `kill_on_drop` so aborting the owning task terminates the CLI process.
 
-use std::fmt::Write as _;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
@@ -662,6 +661,14 @@ fn validate_model_name(model: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Append `msg` to a prompt as `[role]: content`.
+fn push_turn(prompt: &mut String, msg: &ChatMessage) {
+    prompt.push('[');
+    prompt.push_str(&msg.role);
+    prompt.push_str("]: ");
+    prompt.push_str(&msg.content);
+}
+
 fn build_claude_input(messages: &[ChatMessage], screenshot: Option<&str>) -> String {
     // Collect all messages into a single user turn. Claude stream-json expects
     // one user message; conversation history is concatenated as text context.
@@ -670,7 +677,7 @@ fn build_claude_input(messages: &[ChatMessage], screenshot: Option<&str>) -> Str
         if !combined_text.is_empty() {
             combined_text.push('\n');
         }
-        let _ = write!(combined_text, "[{}]: {}", msg.role, msg.content);
+        push_turn(&mut combined_text, msg);
     }
 
     let mut content_parts = vec![serde_json::json!({
@@ -714,7 +721,8 @@ fn build_codex_input(system_prompt: &str, messages: &[ChatMessage]) -> String {
         text.push_str("\n\n");
     }
     for msg in messages {
-        let _ = writeln!(text, "[{}]: {}", msg.role, msg.content);
+        push_turn(&mut text, msg);
+        text.push('\n');
     }
     text
 }
@@ -1181,12 +1189,7 @@ where
         skip_until,
         idle,
     } = run;
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    cmd.kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    pipe_and_tie(cmd);
 
     let mut child = cmd
         .spawn()
@@ -1271,7 +1274,30 @@ where
     // reached the user as a completed, empty answer with no error at all.
     let status = child.wait().await;
     drop(child);
-    let failed = |outcome: &str| cli_failed(label, outcome, &stderr_tail, stderr_lines);
+    request_outcome(label, status, emitted, &stderr_tail, stderr_lines)
+}
+
+/// Pipe all three streams of `cmd` and tie its child to this process: dropped
+/// means killed. On Windows it starts suspended, so its job holds it first.
+fn pipe_and_tie(cmd: &mut Command) {
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+}
+
+/// The request's result from how its CLI exited: only a clean exit after some
+/// answer text (`emitted`) is a success.
+fn request_outcome(
+    label: &str,
+    status: std::io::Result<std::process::ExitStatus>,
+    emitted: bool,
+    stderr_tail: &[String],
+    stderr_lines: usize,
+) -> Result<(), String> {
+    let failed = |outcome: &str| cli_failed(label, outcome, stderr_tail, stderr_lines);
     match status {
         Ok(status) if status.success() => {
             if emitted {
@@ -2777,12 +2803,12 @@ mod tests {
 
     #[cfg(unix)]
     impl std::io::Write for LogBuf {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0
                 .lock()
-                .map_err(|_| std::io::Error::other("log buffer poisoned"))?
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
+                .map_err(|e| std::io::Error::other(format!("log buffer: {e}")))?
+                .extend_from_slice(buf);
+            Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())

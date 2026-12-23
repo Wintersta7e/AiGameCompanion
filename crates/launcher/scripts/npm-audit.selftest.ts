@@ -16,11 +16,12 @@ interface Case {
 const ID = 'GHSA-gcqx-w48m-w2h4';
 const OTHER = 'GHSA-mrhx-c7xc-m3w5';
 
-const advisory = (id: string, name: string): Record<string, unknown> => ({
+// An advisory of the one package the reports hold.
+const advisory = (id: string): Record<string, unknown> => ({
   source: 1,
-  name,
-  dependency: name,
-  title: `${name} advisory`,
+  name: 'pkg',
+  dependency: 'pkg',
+  title: 'pkg advisory',
   url: `https://github.com/advisories/${id}`,
   severity: 'low',
   range: '<9.9.9',
@@ -44,7 +45,7 @@ const report = (vias: readonly Record<string, unknown>[], total = 190): string =
 const entry = (id: string, pkg: string, reason = 'build-time only'): string =>
   JSON.stringify([{ id, package: pkg, reason }]);
 
-const one = report([advisory(ID, 'pkg')]);
+const one = report([advisory(ID)]);
 
 const cases: readonly Case[] = [
   { name: 'clean', report: report([]), ignores: '[]', expect: 0, says: 'advisories 0, ignored 0' },
@@ -52,7 +53,7 @@ const cases: readonly Case[] = [
   { name: 'not ignored', report: one, ignores: '[]', expect: 1, says: `FAIL ${ID} pkg low` },
   {
     name: 'second advisory',
-    report: report([advisory(ID, 'pkg'), advisory(OTHER, 'pkg')]),
+    report: report([advisory(ID), advisory(OTHER)]),
     ignores: entry(ID, 'pkg'),
     expect: 1,
     says: `FAIL ${OTHER} pkg`,
@@ -88,7 +89,7 @@ const cases: readonly Case[] = [
   { name: 'no deps', report: report([], 0), ignores: '[]', expect: 1, says: 'no dependencies' },
   {
     name: 'url without id',
-    report: report([{ ...advisory(ID, 'pkg'), url: 'https://example.com/x' }]),
+    report: report([{ ...advisory(ID), url: 'https://example.com/x' }]),
     ignores: '[]',
     expect: 1,
     says: 'without a GHSA url',

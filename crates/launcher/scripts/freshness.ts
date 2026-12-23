@@ -164,9 +164,9 @@ const rustRow = async (today: string): Promise<Row> => {
     const text = await fetchText(RUST_CHANNEL);
     // The file's first version line is cargo's; rustc's is under [pkg.rustc].
     const start = text.indexOf('\n[pkg.rustc]\n');
-    const rustc = start < 0 ? '' : (text.slice(start + 1).split(/\n\[/u)[0] ?? '');
+    const rustc = start === -1 ? '' : (text.slice(start + 1).split(/\n\[/u, 1)[0] ?? '');
     const newest = /^version = "(\S+)/mu.exec(rustc)?.[1] ?? '';
-    const date = /^date = "([^"]+)"/mu.exec(text.split(/\n\[/u)[0] ?? '')?.[1] ?? '';
+    const date = /^date = "([^"]+)"/mu.exec(text.split(/\n\[/u, 1)[0] ?? '')?.[1] ?? '';
     if (!VERSION.test(newest) || !DATE.test(date))
       throw new Unanswered('the stable channel file has no rustc version or date');
     return compared('Rust', pinned, newest, date, today, '');
@@ -295,21 +295,24 @@ const runnerLabels = (): string[] => {
     throw new Unanswered(`${dir} is unreadable (${errorCode(error)})`);
   }
   const labels = names.flatMap((name) =>
-    [...readRepoFile(`${dir}/${name}`).matchAll(/^\s*runs-on:\s*(\S+)/gmu)].map(
-      (found) => found[1] ?? '',
-    ),
+    readRepoFile(`${dir}/${name}`)
+      .matchAll(/^\s*runs-on:\s*(\S+)/gmu)
+      .map((found) => found[1] ?? '')
+      .toArray(),
   );
-  return [...new Set(labels)].sort((a, b) => a.localeCompare(b));
+  return [...new Set(labels)].toSorted((a, b) => a.localeCompare(b));
 };
 
 // The image table: labels are backticked in the third column, a deprecated
 // image carries a badge in the first.
 const listedLabels = (readme: string): ReadonlyMap<string, boolean> => {
   const listed = new Map<string, boolean>();
-  for (const line of readme.split('\n').filter((text) => text.startsWith('|'))) {
+  const tableLines = readme.split('\n').filter((text) => text.startsWith('|'));
+  for (const line of tableLines) {
     const cells = line.split('|');
     const deprecated = /deprecated/iu.test(cells[1] ?? '');
-    for (const found of (cells[3] ?? '').matchAll(/`([^`]+)`/gu)) {
+    const labels = (cells[3] ?? '').matchAll(/`([^`]+)`/gu);
+    for (const found of labels) {
       listed.set(found[1] ?? '', deprecated);
     }
   }
@@ -317,20 +320,35 @@ const listedLabels = (readme: string): ReadonlyMap<string, boolean> => {
   return listed;
 };
 
-const numbers = (label: string): number[] => [...label.matchAll(/\d+/gu)].map((n) => Number(n[0]));
+const numbers = (label: string): number[] =>
+  label
+    .matchAll(/\d+/gu)
+    .map((n) => Number(n[0]))
+    .toArray();
+
+// Whether label a's first number that differs from label b's is the higher one.
+const newer = (a: string, b: string): boolean => {
+  const x = numbers(a);
+  const y = numbers(b);
+  const i = x.findIndex((n, k) => n !== y[k]);
+  return i !== -1 && (x[i] ?? 0) > (y[i] ?? 0);
+};
 
 // The highest listed label of the same shape, digits compared as numbers.
 const newestOfShape = (label: string, listed: ReadonlyMap<string, boolean>): string => {
   const shape = label.replaceAll(/\d+/gu, '#');
-  const newer = (a: string, b: string): boolean => {
-    const x = numbers(a);
-    const y = numbers(b);
-    const i = x.findIndex((n, k) => n !== y[k]);
-    return i >= 0 && (x[i] ?? 0) > (y[i] ?? 0);
-  };
-  return [...listed.keys()]
-    .filter((candidate) => candidate.replaceAll(/\d+/gu, '#') === shape)
-    .reduce((best, candidate) => (best === '-' || newer(candidate, best) ? candidate : best), '-');
+  let best = '-';
+  for (const candidate of listed.keys()) {
+    if (candidate.replaceAll(/\d+/gu, '#') !== shape) continue;
+    if (best === '-' || newer(candidate, best)) best = candidate;
+  }
+  return best;
+};
+
+// What the image table says of a label: undefined when it does not list it.
+const listingNote = (deprecated: boolean | undefined): string => {
+  if (deprecated === undefined) return 'not listed';
+  return deprecated ? 'listed, deprecated' : 'listed';
 };
 
 const runnerRows = async (): Promise<Row[]> => {
@@ -347,9 +365,7 @@ const runnerRows = async (): Promise<Row[]> => {
     return labels.map((label) => failed('runner label', label, error));
   }
   return labels.map((label) => {
-    const deprecated = listed.get(label);
-    const note =
-      deprecated === undefined ? 'not listed' : deprecated ? 'listed, deprecated' : 'listed';
+    const note = listingNote(listed.get(label));
     const newest = newestOfShape(label, listed);
     return {
       pin: 'runner label',

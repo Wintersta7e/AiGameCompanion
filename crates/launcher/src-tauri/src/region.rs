@@ -273,8 +273,8 @@ mod tests {
             );
             assert_eq!(crop.client_box, None, "{case}: a crop has no client box");
             let (right, bottom) = (rect.x + rect.width - 1, rect.y + rect.height - 1);
-            let first = crop.rgba.get(..4).unwrap();
-            let last = crop.rgba.get(crop.rgba.len() - 4..).unwrap();
+            let first = &crop.rgba[..4];
+            let last = &crop.rgba[crop.rgba.len() - 4..];
             assert_eq!(
                 first,
                 [byte(rect.x), byte(rect.y), 0, 255],

@@ -135,7 +135,7 @@ const entry = ([id, key, sizeInBytes, createdAt]: readonly [
   createdAt,
   lastAccessedAt: createdAt,
 });
-const REAL: readonly Entry[] = MEASURED.map(entry);
+const REAL: readonly Entry[] = MEASURED.map((row) => entry(row));
 const UNKNOWN = entry([1, 'some-other-tool-cache-0123abcd', 1024, '2026-09-01T00:00:00Z']);
 const UNKNOWN_NEWER = entry([2, 'some-other-tool-cache-4567ef01', 1024, '2026-10-01T00:00:00Z']);
 
@@ -164,7 +164,7 @@ const cases: readonly Case[] = [
   },
   {
     name: 'the measured list in reverse order',
-    list: list([...REAL].reverse()),
+    list: list(REAL.toReversed()),
     expect: 0,
     deletes: SUPERSEDED,
     says: 'deleted 8 of 8',
@@ -242,8 +242,8 @@ for (const c of cases) {
   const problems: string[] = [];
   if (result.code !== c.expect) problems.push(`exit ${result.code}, expected ${c.expect}`);
   if (!result.out.includes(c.says)) problems.push(`no output holding "${c.says}"`);
-  const want = [...(c.deletes ?? [])].sort((a, b) => a - b).join(',');
-  const got = [...tried].sort((a, b) => a - b).join(',');
+  const want = (c.deletes ?? []).toSorted((a, b) => a - b).join(',');
+  const got = tried.toSorted((a, b) => a - b).join(',');
   if (got !== want) problems.push(`deleted [${got}], expected [${want}]`);
   if (problems.length > 0) failures.push(`${c.name}: ${problems.join('; ')}`);
 }

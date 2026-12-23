@@ -54,7 +54,7 @@ export interface PinResult {
   readonly scans: readonly Scan[];
 }
 
-const SCRIPTS = ['scripts/ci-check.sh', 'scripts/build.sh'];
+const SCRIPTS = new Set(['scripts/ci-check.sh', 'scripts/build.sh']);
 const TOOLCHAIN_FILE = 'rust-toolchain.toml';
 const NVMRC = '.nvmrc';
 const TOOL_FILE = 'scripts/ci-tools.env';
@@ -68,7 +68,7 @@ export const PIN_GUARD_FILES: readonly string[] = [
   PACKAGE,
   DEPENDABOT,
 ];
-const RUNNER_LABELS = ['ubuntu-24.04', 'windows-2025-vs2026'];
+const RUNNER_LABELS = new Set(['ubuntu-24.04', 'windows-2025-vs2026']);
 const TOOLCHAIN_KEYS = ['channel', 'components', 'targets', 'profile'];
 const EXPORTED_KEYS = ['XWIN_SDK_VERSION', 'XWIN_CRT_VERSION'];
 // One beta override per canary job.
@@ -83,7 +83,7 @@ const sourcesOf = (
   files: ReadonlyMap<string, string>,
   wanted: (file: string) => boolean,
 ): Source[] =>
-  [...files.entries()]
+  [...files]
     .filter(([file]) => wanted(file))
     .map(([file, text]) => ({ file, lines: text.split('\n') }));
 
@@ -121,8 +121,11 @@ const stepBlock = (lines: readonly string[], at: number): readonly string[] => {
 // A key's value on a YAML line (after an optional sequence dash), without a
 // trailing comment; null when the line holds another key.
 const keyValue = (line: string, key: string): string | null => {
-  const found = new RegExp(`^\\s*(?:-\\s+)?${key}:(.*)$`, 'u').exec(line);
-  return found === null ? null : (found[1] ?? '').replace(/\s+#.*$/u, '').trim();
+  const found = new RegExp(String.raw`^\s*(?:-\s+)?${key}:(.*)$`, 'u').exec(line);
+  if (found === null) return null;
+  const value = found[1] ?? '';
+  const comment = value.search(/\s#/u);
+  return (comment === -1 ? value : value.slice(0, comment)).trim();
 };
 
 type Add = (rule: Rule, file: string, line: number | null, text: string) => void;
@@ -162,9 +165,9 @@ const eachLine = (
   visit: (source: Source, line: string, no: number) => void,
 ): void => {
   for (const source of sources) {
-    source.lines.forEach((line, index) => {
+    for (const [index, line] of source.lines.entries()) {
       visit(source, line, index + 1);
-    });
+    }
   }
 };
 
@@ -205,7 +208,7 @@ const checkNodeSource = (workflows: readonly Source[], add: Add): Scan => {
     if (keyValue(line, 'node-version') !== null) add(rule, source.file, no, line.trim());
     if (!(keyValue(line, 'uses') ?? '').startsWith('actions/setup-node@')) return;
     const block = stepBlock(source.lines, no - 1);
-    if (!block.some((text) => text.trim() === 'node-version-file: .nvmrc'))
+    if (block.every((text) => text.trim() !== 'node-version-file: .nvmrc'))
       add(rule, source.file, no, 'a setup-node step without node-version-file: .nvmrc');
   });
   return { rule, scanned: lineCount(workflows), unit: 'workflow lines' };
@@ -218,19 +221,18 @@ const checkRunnerLabels = (workflows: readonly Source[], add: Add): Scan => {
     const value = keyValue(line, 'runs-on');
     if (value === null) return;
     scanned += 1;
-    if (!RUNNER_LABELS.includes(value)) add(rule, source.file, no, line.trim());
+    if (!RUNNER_LABELS.has(value)) add(rule, source.file, no, line.trim());
   });
   return { rule, scanned, unit: 'runs-on lines' };
 };
 
-const ACTION_PIN =
-  /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?@[0-9a-f]{40} # v\d+\.\d+\.\d+$/u;
+const ACTION_PIN = /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40} # v\d+\.\d+\.\d+$/u;
 
 const checkActionPins = (workflows: readonly Source[], add: Add): Scan => {
   const rule: Rule = 'action pins';
   let scanned = 0;
   eachLine(workflows, (source, line, no) => {
-    const found = /^\s*(?:-\s+)?uses:\s*(.*)$/u.exec(line);
+    const found = /^\s*(?:-\s+)?uses:\s*(\S.*)?$/u.exec(line);
     if (found === null) return;
     scanned += 1;
     if (!ACTION_PIN.test((found[1] ?? '').trim())) add(rule, source.file, no, line.trim());
@@ -244,17 +246,18 @@ const checkInstallAction = (workflows: readonly Source[], add: Add): Scan => {
   const rule: Rule = 'install-action entries';
   eachLine(workflows, (source, line, no) => {
     const tools = keyValue(line, 'tool');
-    for (const entry of tools === null ? [] : tools.split(',')) {
+    const entries = tools === null ? [] : tools.split(',');
+    for (const entry of entries) {
       if (!TOOL_ENTRY.test(entry.trim())) add(rule, source.file, no, `tool: ${entry.trim()}`);
     }
     if (!(keyValue(line, 'uses') ?? '').startsWith('taiki-e/install-action@')) return;
-    if (!stepBlock(source.lines, no - 1).some((text) => text.trim() === 'fallback: none'))
+    if (stepBlock(source.lines, no - 1).every((text) => text.trim() !== 'fallback: none'))
       add(rule, source.file, no, 'an install-action step without fallback: none');
   });
   return { rule, scanned: lineCount(workflows), unit: 'workflow lines' };
 };
 
-const VERSION_LITERAL = /(?<![\w.])v?\d+\.\d+\.\d+(?![\w]|\.\d)/gu;
+const VERSION_LITERAL = /(?<![\w.])v?\d+\.\d+\.\d+(?!\w|\.\d)/gu;
 const HEX_LITERAL = /(?<![0-9A-Fa-f])[0-9a-f]{64}(?![0-9A-Fa-f])/gu;
 
 const checkVersionLiterals = (sources: readonly Source[], add: Add): Scan => {
@@ -262,8 +265,8 @@ const checkVersionLiterals = (sources: readonly Source[], add: Add): Scan => {
   eachLine(sources, (source, line, no) => {
     // A uses: line's exact-version comment is the one place a version is written.
     const text = line.replace(/^(\s*(?:-\s+)?uses:.*?) # v\d+\.\d+\.\d+$/u, '$1');
-    for (const found of [...text.matchAll(VERSION_LITERAL), ...text.matchAll(HEX_LITERAL)])
-      add(rule, source.file, no, found[0]);
+    const literals = [...text.matchAll(VERSION_LITERAL), ...text.matchAll(HEX_LITERAL)];
+    for (const found of literals) add(rule, source.file, no, found[0]);
   });
   return { rule, scanned: lineCount(sources), unit: 'lines' };
 };
@@ -272,7 +275,7 @@ const checkTypesMajor = (files: ReadonlyMap<string, string>, add: Add): Scan => 
   const rule: Rule = '@types/node major';
   const lines = (files.get(PACKAGE) ?? '').split('\n');
   const index = lines.findIndex((line) => /"@types\/node"\s*:/u.test(line));
-  if (index < 0) return { rule, scanned: 0, unit: 'ranges' };
+  if (index === -1) return { rule, scanned: 0, unit: 'ranges' };
   const range = /"@types\/node"\s*:\s*"([^"]*)"/u.exec(lines[index] ?? '')?.[1] ?? '';
   const major = /\d+/u.exec(range)?.[0];
   const node = /\d+/u.exec(files.get(NVMRC) ?? '')?.[0];
@@ -286,36 +289,41 @@ const checkTypesMajor = (files: ReadonlyMap<string, string>, add: Add): Scan => 
   return { rule, scanned: 1, unit: 'ranges' };
 };
 
+// What is wrong with a key line of the toolchain file, or null; a key that may
+// stand there joins seen.
+const toolchainKeyProblem = (
+  trimmed: string,
+  inTable: boolean,
+  seen: Set<string>,
+): string | null => {
+  const found = /^([a-z-]+)\s*=\s*(\S.*)$/u.exec(trimmed);
+  const key = found?.[1] ?? '';
+  if (!inTable || found === null || !TOOLCHAIN_KEYS.includes(key) || seen.has(key))
+    return `${trimmed} is not one of the keys ${TOOLCHAIN_KEYS.join(', ')} under [toolchain], once each`;
+  seen.add(key);
+  return key === 'channel' && !/^"\d+\.\d+\.\d+"$/u.test(found[2] ?? '')
+    ? `${trimmed} is not an exact X.Y.Z version`
+    : null;
+};
+
 const checkToolchainFile = (text: string, add: Add): void => {
   const rule: Rule = 'pin file shapes';
   const seen = new Set<string>();
   let tables = 0;
-  text.split('\n').forEach((line, index) => {
+  for (const [index, line] of text.split('\n').entries()) {
     const trimmed = line.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) return;
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
     if (trimmed === '[toolchain]') {
       tables += 1;
-      return;
+      continue;
     }
-    const found = /^([a-z-]+)\s*=\s*(.+)$/u.exec(trimmed);
-    const key = found?.[1] ?? '';
-    if (found === null || tables !== 1 || !TOOLCHAIN_KEYS.includes(key) || seen.has(key)) {
-      add(
-        rule,
-        TOOLCHAIN_FILE,
-        index + 1,
-        `${trimmed} is not one of the keys ${TOOLCHAIN_KEYS.join(', ')} under [toolchain], once each`,
-      );
-      return;
-    }
-    seen.add(key);
-    if (key === 'channel' && !/^"\d+\.\d+\.\d+"$/u.test(found[2] ?? ''))
-      add(rule, TOOLCHAIN_FILE, index + 1, `${trimmed} is not an exact X.Y.Z version`);
-  });
+    const problem = toolchainKeyProblem(trimmed, tables === 1, seen);
+    if (problem !== null) add(rule, TOOLCHAIN_FILE, index + 1, problem);
+  }
   if (tables !== 1)
     add(rule, TOOLCHAIN_FILE, null, `holds ${String(tables)} [toolchain] tables, not 1`);
-  for (const key of TOOLCHAIN_KEYS.filter((wanted) => !seen.has(wanted)))
-    add(rule, TOOLCHAIN_FILE, null, `lacks the key ${key}`);
+  const missing = TOOLCHAIN_KEYS.filter((wanted) => !seen.has(wanted));
+  for (const key of missing) add(rule, TOOLCHAIN_FILE, null, `lacks the key ${key}`);
 };
 
 const checkNvmrc = (text: string, add: Add): void => {
@@ -328,27 +336,28 @@ const checkNvmrc = (text: string, add: Add): void => {
 const checkToolFile = (text: string, sources: readonly ToolSource[], add: Add): number => {
   const rule: Rule = 'pin file shapes';
   const keys = new Map<string, number>();
-  text.split('\n').forEach((line, index) => {
-    if (line === '' || line.startsWith('#')) return;
+  for (const [index, line] of text.split('\n').entries()) {
+    if (line === '' || line.startsWith('#')) continue;
     const found = /^([A-Z][A-Z0-9_]*)=(\S+)$/u.exec(line);
     if (found === null) {
       add(rule, TOOL_FILE, index + 1, `${line} is not KEY=VALUE, a # comment or blank`);
-      return;
+      continue;
     }
     const key = found[1] ?? '';
     if (keys.has(key)) add(rule, TOOL_FILE, index + 1, `the key ${key} is repeated`);
     keys.set(key, index + 1);
     if (key.endsWith('_SHA256') && !/^[0-9a-f]{64}$/u.test(found[2] ?? ''))
       add(rule, TOOL_FILE, index + 1, `${key} is not 64 lowercase hex digits`);
-  });
+  }
   const expected = [
     ...sources.map((source) => source.key),
     ...sources.filter((source) => source.manifest === null).map((source) => `${source.key}_SHA256`),
     ...EXPORTED_KEYS,
   ];
-  for (const key of expected.filter((wanted) => !keys.has(wanted)))
-    add(rule, TOOL_FILE, null, `lacks the key ${key}`);
-  for (const [key, no] of [...keys.entries()].filter(([found]) => !expected.includes(found)))
+  const missing = expected.filter((wanted) => !keys.has(wanted));
+  for (const key of missing) add(rule, TOOL_FILE, null, `lacks the key ${key}`);
+  const unknown = [...keys].filter(([found]) => !expected.includes(found));
+  for (const [key, no] of unknown)
     add(rule, TOOL_FILE, no, `the key ${key} is not in the freshness report's tool list`);
   return keys.size;
 };
@@ -362,7 +371,7 @@ const keysWithoutRunnerRow = (
 ): string[] =>
   sources
     .map((source) => source.key)
-    .filter((key) => !runnerTools.some((tool) => toolKey(tool) === key));
+    .filter((key) => runnerTools.every((tool) => toolKey(tool) !== key));
 
 const checkRunnerTools = (input: PinInput, add: Add): void => {
   if (input.runnerTools === null) {
@@ -370,11 +379,10 @@ const checkRunnerTools = (input: PinInput, add: Add): void => {
     return;
   }
   const fileKeys = new Set(
-    [...(input.files.get(TOOL_FILE) ?? '').matchAll(/^([A-Z][A-Z0-9_]*)=/gmu)].map(
-      (found) => found[1],
-    ),
+    (input.files.get(TOOL_FILE) ?? '').matchAll(/^([A-Z][A-Z0-9_]*)=/gmu).map((found) => found[1]),
   );
-  for (const tool of new Set(input.runnerTools)) {
+  const runnerTools = new Set(input.runnerTools);
+  for (const tool of runnerTools) {
     const key = toolKey(tool);
     if (input.toolSources.some((source) => source.key === key) && !fileKeys.has(key))
       add(
@@ -399,10 +407,11 @@ const checkRunnerTools = (input: PinInput, add: Add): void => {
 // The pin files' presence and shape. Returns the number of tool-file keys.
 const checkPinFiles = (input: PinInput, add: Add): Scan => {
   const rule: Rule = 'pin file shapes';
-  for (const [file, code] of input.unreadable ?? new Map<string, string>())
-    add(rule, file, null, `unreadable (${code})`);
-  for (const file of PIN_GUARD_FILES.filter((wanted) => !input.files.has(wanted))) {
-    if (!(input.unreadable?.has(file) ?? false)) add(rule, file, null, 'missing');
+  const unreadable = input.unreadable ?? new Map<string, string>();
+  for (const [file, code] of unreadable) add(rule, file, null, `unreadable (${code})`);
+  const absent = PIN_GUARD_FILES.filter((wanted) => !input.files.has(wanted));
+  for (const file of absent) {
+    if (!unreadable.has(file)) add(rule, file, null, 'missing');
   }
   const toolchain = input.files.get(TOOLCHAIN_FILE);
   if (toolchain !== undefined) checkToolchainFile(toolchain, add);
@@ -417,7 +426,7 @@ const checkPinFiles = (input: PinInput, add: Add): Scan => {
 const ECOSYSTEMS = ['cargo', 'npm', 'github-actions', 'rust-toolchain'];
 // The ecosystems with more than one dependency, whose minor and patch updates
 // arrive as one grouped pull request.
-const GROUPED = ['cargo', 'npm', 'github-actions'];
+const GROUPED = new Set(['cargo', 'npm', 'github-actions']);
 const COOLDOWN_DAYS = '7';
 
 interface Group {
@@ -458,7 +467,7 @@ const unquote = (value: string): string => value.trim().replace(/^(['"])(.*)\1$/
 const flowList = (value: string): readonly string[] =>
   (/^\[(.*)\]$/u.exec(value.trim())?.[1] ?? '')
     .split(',')
-    .map(unquote)
+    .map((item) => unquote(item))
     .filter((item) => item !== '');
 
 // A line under a section key (indent 6): an interval, the cooldown, a group
@@ -472,7 +481,7 @@ const sectionLine = (
 ): boolean => {
   if (state.section === 'schedule') return /^interval: \S+$/u.test(text);
   const days = /^default-days: (\S+)$/u.exec(text);
-  if (state.section === 'cooldown' && days !== null) {
+  if (days !== null && state.section === 'cooldown') {
     eco.days = { value: days[1] ?? '', line: no };
     return true;
   }
@@ -482,7 +491,7 @@ const sectionLine = (
     return true;
   }
   const ignored = /^- dependency-name: (.+)$/u.exec(text);
-  if ((state.section === 'ignore' || state.section === 'ignored') && ignored !== null) {
+  if (ignored !== null && (state.section === 'ignore' || state.section === 'ignored')) {
     eco.ignores.push({ name: unquote(ignored[1] ?? ''), line: no, commented });
     state.section = 'ignored';
     return true;
@@ -494,11 +503,21 @@ const sectionLine = (
 const itemLine = (state: Parse, eco: Ecosystem, text: string): boolean => {
   const types = /^update-types: (\[.*\])$/u.exec(text);
   const group = eco.groups.at(-1);
-  if (state.section === 'group' && group !== undefined) {
+  if (group !== undefined && state.section === 'group') {
     if (types !== null) group.types = flowList(types[1] ?? '');
     return types !== null || /^patterns: \[.*\]$/u.test(text);
   }
-  return state.section === 'ignored' && types !== null;
+  return types !== null && state.section === 'ignored';
+};
+
+// A key of an ecosystem (indent 4): it opens its section, and only directory
+// holds a value on the line.
+const ecosystemKey = (state: Parse, text: string): boolean => {
+  const key = /^([a-z]+):(.*)$/u.exec(text);
+  const section = SECTIONS[key?.[1] ?? ''];
+  if (key === null || section === undefined) return false;
+  state.section = section;
+  return (key[2] ?? '').trim() === '' ? key[1] !== 'directory' : key[1] === 'directory';
 };
 
 // One line of the constrained shape dependabot.yml is written in; false for
@@ -516,15 +535,10 @@ const dependabotLine = (state: Parse, line: string, no: number, commented: boole
   }
   const eco = state.ecosystems.at(-1);
   if (eco === undefined) return false;
-  if (indent === 4) {
-    const key = /^([a-z]+):(.*)$/u.exec(text);
-    const section = SECTIONS[key?.[1] ?? ''];
-    if (key === null || section === undefined) return false;
-    state.section = section;
-    return (key[2] ?? '').trim() === '' ? key[1] !== 'directory' : key[1] === 'directory';
-  }
-  if (indent === 6) return sectionLine(state, eco, text, no, commented);
-  return indent === 8 && itemLine(state, eco, text);
+  if (indent === 4) return ecosystemKey(state, text);
+  return indent === 6
+    ? sectionLine(state, eco, text, no, commented)
+    : indent === 8 && itemLine(state, eco, text);
 };
 
 const checkEcosystem = (eco: Ecosystem, add: Add): void => {
@@ -541,7 +555,7 @@ const checkEcosystem = (eco: Ecosystem, add: Add): void => {
     (group) =>
       group.types.length === 2 && group.types.includes('minor') && group.types.includes('patch'),
   );
-  if (GROUPED.includes(eco.name) && !minorPatch)
+  if (!minorPatch && GROUPED.has(eco.name))
     add(rule, DEPENDABOT, eco.line, `${eco.name} has no group limited to minor and patch updates`);
   for (const ignore of eco.ignores) {
     if (!ignore.commented)
@@ -561,18 +575,18 @@ const checkDependabot = (text: string | undefined, add: Add): Scan => {
   if (text === undefined) return { rule, scanned: 0, unit: 'ecosystems' };
   const state: Parse = { ecosystems: [], section: '' };
   let commentAbove = false;
-  text.split('\n').forEach((line, index) => {
+  for (const [index, line] of text.split('\n').entries()) {
     const trimmed = line.trim();
     const commented = commentAbove;
     commentAbove = trimmed.startsWith('#');
-    if (trimmed === '' || commentAbove) return;
+    if (trimmed === '' || commentAbove) continue;
     if (!dependabotLine(state, line.trimEnd(), index + 1, commented))
       add(rule, DEPENDABOT, index + 1, `an unrecognised line: ${trimmed}`);
-  });
+  }
   const names = state.ecosystems.map((eco) => eco.name);
-  for (const name of ECOSYSTEMS.filter((wanted) => !names.includes(wanted)))
-    add(rule, DEPENDABOT, null, `lacks the ${name} ecosystem`);
-  state.ecosystems.forEach((eco, index) => {
+  const lacking = ECOSYSTEMS.filter((wanted) => !names.includes(wanted));
+  for (const name of lacking) add(rule, DEPENDABOT, null, `lacks the ${name} ecosystem`);
+  for (const [index, eco] of state.ecosystems.entries()) {
     if (!ECOSYSTEMS.includes(eco.name) || names.indexOf(eco.name) !== index)
       add(
         rule,
@@ -581,7 +595,7 @@ const checkDependabot = (text: string | undefined, add: Add): Scan => {
         `${eco.name} is not one of ${ECOSYSTEMS.join(', ')}, once each`,
       );
     checkEcosystem(eco, add);
-  });
+  }
   return { rule, scanned: state.ecosystems.length, unit: 'ecosystems' };
 };
 
@@ -591,7 +605,7 @@ export function checkPins(input: PinInput): PinResult {
     violations.push({ rule, file, line, text });
   };
   const workflows = sourcesOf(input.files, isWorkflow);
-  const scripts = sourcesOf(input.files, (file) => SCRIPTS.includes(file));
+  const scripts = sourcesOf(input.files, (file) => SCRIPTS.has(file));
   const scans = [
     checkToolchainNames(workflows, scripts, add),
     checkNodeSource(workflows, add),
@@ -624,8 +638,10 @@ const readTree = (
     }
   };
   try {
-    for (const name of readdirSync(path.join(root, '.github', 'workflows')).sort())
-      if (/\.ya?ml$/u.test(name)) read(`.github/workflows/${name}`);
+    const names = readdirSync(path.join(root, '.github', 'workflows')).toSorted((a, b) =>
+      a < b ? -1 : Number(a > b),
+    );
+    for (const name of names) if (/\.ya?ml$/u.test(name)) read(`.github/workflows/${name}`);
   } catch (error: unknown) {
     unreadable.set('.github/workflows', errorCode(error));
   }
@@ -642,13 +658,18 @@ const runnerToolsOf = (root: string): string[] | null => {
     })
       .split('\n')
       .filter((line) => line.startsWith('row\t'));
-    if (rows.length === 0) return null;
-    return rows
-      .flatMap((line) => (line.split('\t')[5] ?? '').split(','))
-      .filter((tool) => tool !== '' && tool !== '-');
+    return rows.length === 0
+      ? null
+      : rows
+          .flatMap((line) => (line.split('\t', 6)[5] ?? '').split(','))
+          .filter((tool) => tool !== '' && tool !== '-');
   } catch {
     return null;
   }
+};
+
+const writeLine = (line: string): void => {
+  process.stdout.write(`pin guard: ${line}\n`);
 };
 
 const main = (): number => {
@@ -656,18 +677,15 @@ const main = (): number => {
   const { files, unreadable } = readTree(root);
   const runnerTools = runnerToolsOf(root);
   const result = checkPins({ files, unreadable, toolSources: TOOL_SOURCES, runnerTools });
-  const out = (line: string): void => {
-    process.stdout.write(`pin guard: ${line}\n`);
-  };
   for (const v of result.violations)
-    out(
+    writeLine(
       v.line === null
         ? `${v.file}: ${v.rule}: ${v.text}`
         : `${v.file}:${String(v.line)}: ${v.rule}: ${v.text}`,
     );
   for (const scan of result.scans) {
     const count = result.violations.filter((v) => v.rule === scan.rule).length;
-    out(
+    writeLine(
       scan.scanned === 0
         ? `${scan.rule}: scanned 0 ${scan.unit}, nothing was checked`
         : `${scan.rule}: scanned ${String(scan.scanned)} ${scan.unit}, violations ${String(count)}`,
@@ -675,11 +693,11 @@ const main = (): number => {
   }
   const scanned = (rule: Rule): number =>
     result.scans.find((scan) => scan.rule === rule)?.scanned ?? 0;
-  out(
+  writeLine(
     `${String(files.size)} files, ${String(scanned('action pins'))} uses lines, ${String(scanned('runner labels'))} runs-on lines, ${String(scanned('pin file shapes'))} tool-file keys, ${String(result.violations.length)} violations`,
   );
   const empty = result.scans.some((scan) => scan.scanned === 0);
-  return result.violations.length === 0 && !empty ? 0 : 1;
+  return !empty && result.violations.length === 0 ? 0 : 1;
 };
 
 if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {

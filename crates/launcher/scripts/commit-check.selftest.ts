@@ -39,13 +39,13 @@ const HERE = import.meta.dirname;
 const CHECKER = path.join(HERE, 'commit-check.ts');
 const MAX_BUFFER = 64 * 1024 * 1024;
 const MAINTAINER = 'sample-owner@users.noreply.github.com';
-const DROPPED_ENV = [
+const DROPPED_ENV = new Set([
   'CI_CHECK_IDENTITY',
   'GITHUB_ACTIONS',
   'GITHUB_EVENT_NAME',
   'GITHUB_EVENT_PATH',
   'GITHUB_STEP_SUMMARY',
-];
+]);
 
 export const RULE_NAMES: readonly string[] = [
   'subject length',
@@ -82,7 +82,7 @@ export function readFixtures(): Block[] {
   for (const [index, line] of lines.entries()) {
     if (line.startsWith('@@ ')) {
       finish();
-      const [kind = '', name = ''] = line.slice(3).split(' ');
+      const [kind = '', name = ''] = line.slice(3).split(' ', 2);
       head = { kind, name };
       keys = new Map<string, string[]>();
       text = null;
@@ -108,7 +108,7 @@ export const all = (block: Block, key: string): readonly string[] => block.keys.
 export const expectsOf = (values: readonly string[]): Expect[] =>
   values.map((value) => {
     const cut = value.indexOf(' -- ');
-    return cut < 0
+    return cut === -1
       ? { rule: value, words: null }
       : { rule: value.slice(0, cut), words: value.slice(cut + 4) };
   });
@@ -116,9 +116,7 @@ export const expectsOf = (values: readonly string[]): Expect[] =>
 // The environment of every child: no host git config, no identity entries and
 // no CI variables unless the case sets them.
 export const childEnv = (extra: Readonly<Record<string, string>>): NodeJS.ProcessEnv => ({
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !DROPPED_ENV.includes(name)),
-  ),
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !DROPPED_ENV.has(name))),
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   LC_ALL: 'C.UTF-8',
@@ -145,7 +143,8 @@ export const git = (
   return result.stdout.trim();
 };
 
-let clock = 0;
+// Every commit is a minute younger than the one before it.
+const clock = { seconds: 0 };
 
 export const commitTree = (
   dir: string,
@@ -154,8 +153,8 @@ export const commitTree = (
   author: string,
   committer: string,
 ): string => {
-  clock += 60;
-  const when = `@${String(1_767_225_600 + clock)} +0000`;
+  clock.seconds += 60;
+  const when = `@${String(1_767_225_600 + clock.seconds)} +0000`;
   return git(
     dir,
     ['commit-tree', git(dir, ['write-tree']), ...parents.flatMap((parent) => ['-p', parent])],
@@ -202,14 +201,15 @@ export function buildRange(
   let head = base;
   const shas = new Map<string, string>();
   for (const block of commits) {
-    for (const file of (one(block, 'adds') ?? '').split(' ').filter((item) => item !== '')) {
+    const added = (one(block, 'adds') ?? '').split(' ').filter((item) => item !== '');
+    for (const file of added) {
       mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       writeFileSync(path.join(dir, file), `${file}\n`);
       git(dir, ['add', '--', file]);
     }
     const rename = one(block, 'renames');
     if (rename !== undefined) {
-      const [from = '', to = ''] = rename.split(' -> ');
+      const [from = '', to = ''] = rename.split(' -> ', 2);
       git(dir, ['mv', '--', from, to]);
     }
     const author = one(block, 'author') ?? MAINTAINER;
@@ -244,12 +244,12 @@ export const runChecker = (
 export const hitLines = (out: string): HitLine[] =>
   out.split('\n').flatMap((line) => {
     const found =
-      /^([0-9a-f]{12}|branch|pr-title|pr-body:[0-9]+)(?: author email| committer email)?: ([^:]+?)(?:: .*)?$/u.exec(
+      /^([0-9a-f]{12}|branch|pr-title|pr-body:\d+)(?: author email| committer email)?: ([^:]+)(?:: .*)?$/u.exec(
         line,
       );
     const rule = found?.[2] ?? '';
     return found !== null && RULE_NAMES.includes(rule)
-      ? [{ location: found[1] ?? '', rule, line }]
+      ? { location: found[1] ?? '', rule, line }
       : [];
   });
 
@@ -259,23 +259,23 @@ export const judgeHits = (want: readonly Expect[], got: readonly HitLine[]): str
   for (const expect of want) {
     const matching = got.filter((hit) => hit.rule === expect.rule);
     const [first] = matching;
-    if (matching.length !== 1 || first === undefined)
+    if (first === undefined || matching.length !== 1)
       problems.push(`${expect.rule} reported ${String(matching.length)} times, not once`);
     else if (expect.words !== null && !first.line.includes(expect.words))
       problems.push(`the ${expect.rule} hit does not say "${expect.words}"`);
   }
   for (const hit of got) {
-    if (!want.some((expect) => expect.rule === hit.rule))
+    if (want.every((expect) => expect.rule !== hit.rule))
       problems.push(`an unexpected ${hit.rule} hit`);
   }
   return problems.length === 0 ? null : problems.join('; ');
 };
 
 // The self-test's own shapes: a rule id of the rule tables, and planning ids.
-const RULE_ID = /\b[CH][0-9]{1,2}\b/u;
+const RULE_ID = /\b[CH]\d{1,2}\b/u;
 const PLANNING_SHAPES = [
-  /(?<![A-Za-z0-9_])(?:P[0-9]+A[0-9]+|AC-P[0-9]+|p[0-9]+-[A-Za-z0-9_]+|[RUDV][0-9]{1,2})(?![A-Za-z0-9_])/u,
-  /\xa7 ?[0-9]|docs\/(?:route|plans)\//u,
+  /\b(?:P\d+A\d+|AC-P\d+|p\d+-\w+|[RUDV]\d{1,2})\b/u,
+  /\u{A7} ?\d|docs\/(?:route|plans)\//u,
 ];
 
 // What a captured output must never hold.
@@ -326,8 +326,12 @@ const OWNER = { repository: { owner: { login: 'sample-owner' } } };
 
 const setOrigin = (built: Built, url: string, main: boolean): void => {
   git(built.dir, ['config', 'remote.origin.url', url]);
-  if (main) git(built.dir, ['update-ref', 'refs/remotes/origin/main', built.base]);
-  else git(built.dir, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  git(
+    built.dir,
+    main
+      ? ['update-ref', 'refs/remotes/origin/main', built.base]
+      : ['update-ref', '-d', 'refs/remotes/origin/main'],
+  );
 };
 
 const ciEnv = (event: string, file: string): Record<string, string> => ({
@@ -417,7 +421,7 @@ const judgeRange = (
       `${name}, the branch`,
       judgeHits(branchWant, branchHits),
     );
-  const known = new Set(['branch', ...[...built.shas.values()].map((sha) => sha.slice(0, 12))]);
+  const known = new Set(['branch', ...built.shas.values().map((sha) => sha.slice(0, 12))]);
   const stray = hits.filter((hit) => !known.has(hit.location)).length;
   if (stray > 0) c.tally.problems.push(`${name}: ${String(stray)} hits at no known location`);
   const status = wanted > 0 ? 1 : 0;
@@ -504,8 +508,10 @@ const identity = (c: Context): void => {
   );
 };
 
-const refusals = (c: Context): void => {
-  const built = buildRange(c.root, 'closed', group(c, 'clean').slice(0, 1), 'sample-branch');
+type RefusalCase = readonly [name: string, env: Readonly<Record<string, string>>, reason: string];
+
+// Event files whose range CI must refuse.
+const ciRefusals = (c: Context, built: Built): readonly RefusalCase[] => {
   const side = commitTree(
     built.dir,
     [built.base],
@@ -522,7 +528,8 @@ const refusals = (c: Context): void => {
     pull_request: { base: { sha: base }, head: { sha: head } },
     ...OWNER,
   });
-  const cases: readonly (readonly [string, Readonly<Record<string, string>>, string])[] = [
+  const missingHead = pr(built.base, 'f'.repeat(40));
+  return [
     [
       'a pull_request range of 0 commits',
       ciEnv('pull_request', event('empty', pr(built.head, built.head))),
@@ -545,7 +552,7 @@ const refusals = (c: Context): void => {
     ],
     [
       'a head the clone does not hold',
-      ciEnv('pull_request', event('unknown', pr(built.base, 'f'.repeat(40)))),
+      ciEnv('pull_request', event('unknown', missingHead)),
       'is not a commit in this clone',
     ],
     [
@@ -575,7 +582,11 @@ const refusals = (c: Context): void => {
     ],
     ['a schedule event', ciEnv('schedule', event('schedule', OWNER)), 'not schedule'],
   ];
-  for (const [name, env, reason] of cases)
+};
+
+const refusals = (c: Context): void => {
+  const built = buildRange(c.root, 'closed', group(c, 'clean').slice(0, 1), 'sample-branch');
+  for (const [name, env, reason] of ciRefusals(c, built))
     expectRefusal(c, name, runChecker(built.dir, ['commits'], env), reason);
   setOrigin(built, HTTPS_ORIGIN, false);
   expectRefusal(
@@ -640,7 +651,8 @@ const fieldOf = (hit: HitLine): string => {
 // Each pr block fills one field; its hits must sit in that field, and only
 // hits marked "not counted" (a Dependabot body) leave the exit status at 0.
 const prBlocks = (c: Context): void => {
-  for (const block of c.blocks.filter((item) => item.kind === 'pr')) {
+  const samples = c.blocks.filter((item) => item.kind === 'pr');
+  for (const block of samples) {
     const field = one(block, 'field') ?? 'title';
     const login = one(block, 'login') ?? PR_CLEAN.login;
     const ran = runPrText(c, block.name, {
@@ -671,7 +683,8 @@ const prBlocks = (c: Context): void => {
       problems.length === 0 ? null : problems.join('; '),
     );
   }
-  for (const block of c.blocks.filter((item) => item.kind === 'trap')) {
+  const trapBlocks = c.blocks.filter((item) => item.kind === 'trap');
+  for (const block of trapBlocks) {
     const ran = runPrText(c, `trap-${block.name}`, { ...PR_CLEAN, body: block.text });
     expectPass(
       c,
@@ -709,6 +722,31 @@ const prBlocks = (c: Context): void => {
   );
 };
 
+// The lines of the block scalar that starts after `index`: up to the first
+// non-blank line indented no deeper than its key.
+const blockScalar = (lines: readonly string[], index: number, indent: number): string => {
+  const rest = lines.slice(index + 1);
+  const end = rest.findIndex(
+    (next) => next.trim() !== '' && next.length - next.trimStart().length <= indent,
+  );
+  return (end === -1 ? rest : rest.slice(0, end)).join('\n');
+};
+
+// Far above what the reader needs, far below an expression that backtracks.
+const SLOW_MS = 10_000;
+
+// Every run: value of a workflow, inline or block.
+const runValues = (lines: readonly string[]): string[] => {
+  const runs: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    const found = /^(\s*)(?:- )?run:\s*(\S.*)?$/u.exec(line);
+    if (found === null) continue;
+    const value = found[2] ?? '';
+    runs.push(/^[|>]/u.test(value) ? blockScalar(lines, index, (found[1] ?? '').length) : value);
+  }
+  return runs;
+};
+
 // The PR text workflow hands the event to the checker through the event file
 // only: no run: value, inline or block, may interpolate the event.
 const workflowRuns = (c: Context): void => {
@@ -720,23 +758,31 @@ const workflowRuns = (c: Context): void => {
   } catch {
     c.tally.problems.push('the PR text workflow could not be read');
   }
-  const runs: string[] = [];
-  for (const [index, line] of lines.entries()) {
-    const found = /^(\s*)(?:- )?run:\s*(.*)$/u.exec(line);
-    if (found === null) continue;
-    const indent = (found[1] ?? '').length;
-    const value = found[2] ?? '';
-    if (!/^[|>]/u.test(value)) {
-      runs.push(value);
-      continue;
-    }
-    const body: string[] = [];
-    for (const next of lines.slice(index + 1)) {
-      if (next.trim() !== '' && next.length - next.trimStart().length <= indent) break;
-      body.push(next);
-    }
-    runs.push(body.join('\n'));
-  }
+  const runs = runValues(lines);
+  // The reader of the run: values, on every form and on a run of spaces that an
+  // expression trying each split of it would not finish.
+  const started = performance.now();
+  const forms = runValues([
+    '  - run:  echo one',
+    '    run: |',
+    '      echo two',
+    '',
+    '      echo three',
+    '  run:',
+    `run:${' '.repeat(500_000)}x\ry`,
+  ]);
+  const read =
+    JSON.stringify(forms) ===
+    JSON.stringify(['echo one', '      echo two\n\n      echo three', '']);
+  const slow = performance.now() - started > SLOW_MS;
+  record(
+    c.tally,
+    false,
+    'the reader of run: values',
+    read && !slow
+      ? null
+      : `read ${JSON.stringify(forms)}, over ${String(SLOW_MS)} ms: ${String(slow)}`,
+  );
   const interpolated = runs.filter((value) => value.includes(interpolation)).length;
   process.stdout.write(`workflow run blocks checked ${String(runs.length)}\n`);
   let why: string | null = null;

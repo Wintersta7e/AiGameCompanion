@@ -24,7 +24,7 @@
   );
 
   $effect(() => {
-    if (view.mode === 'plain' && !plain) onplain();
+    if (!plain && view.mode === 'plain') onplain();
   });
 </script>
 

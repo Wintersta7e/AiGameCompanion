@@ -61,7 +61,7 @@
   let saving = $state(false);
   let saveError = $state<string | null>(null);
   let deleting = $state(false);
-  let deleteResult = $state('');
+  let deletionResult = $state('');
 
   const NAV: { key: typeof section; label: string }[] = [
     { key: 'providers', label: 'Providers' },
@@ -129,14 +129,19 @@
 
   // The key save in flight, so a close started meanwhile can wait for it.
   let keyTask: Promise<void> | null = null;
-  function saveKey(): Promise<void> {
-    if (keyTask) return keyTask;
+  async function saveKey(): Promise<void> {
+    if (keyTask) {
+      await keyTask;
+      return;
+    }
     const key = geminiKey.trim();
-    if (!key) return Promise.resolve();
-    keyTask = storeKey(key).finally(() => {
+    if (!key) return;
+    keyTask = storeKey(key);
+    try {
+      await keyTask;
+    } finally {
       keyTask = null;
-    });
-    return keyTask;
+    }
   }
 
   async function storeKey(key: string) {
@@ -226,20 +231,22 @@
     deleting = true;
     try {
       const n = await invoke<number>('delete_saved_chats');
-      deleteResult = `Deleted ${n} saved ${n === 1 ? 'chat' : 'chats'}.`;
+      deletionResult = `Deleted ${n} saved ${n === 1 ? 'chat' : 'chats'}.`;
     } catch (e) {
-      deleteResult = String(e);
+      deletionResult = String(e);
     } finally {
       deleting = false;
     }
   }
 
   $effect(() => {
-    if (open) {
-      section = 'providers';
-      deleteResult = '';
-      void load();
+    if (!open) {
+      return;
     }
+
+    section = 'providers';
+    deletionResult = '';
+    void load();
   });
 
   function onBackdrop(e: MouseEvent) {
@@ -659,8 +666,8 @@
               >
                 Delete all saved chats
               </button>
-              {#if deleteResult}
-                <div class="mt-2 text-[12px] text-t-mid">{deleteResult}</div>
+              {#if deletionResult}
+                <div class="mt-2 text-[12px] text-t-mid">{deletionResult}</div>
               {/if}
             </div>
           {:else}

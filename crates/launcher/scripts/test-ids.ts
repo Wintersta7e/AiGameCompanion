@@ -56,7 +56,7 @@ const lineOf = (entry: Entry): string => `${entry.id} ${entry.status}`;
 
 const summed = (line: string, pattern: RegExp): number => {
   const found = pattern.exec(line);
-  return found === null ? 0 : Number.parseInt(found[1] ?? '0', 10);
+  return found === null ? 0 : Number(found[1] ?? '0');
 };
 
 export function parseLibtest(text: string): Parsed {
@@ -122,27 +122,27 @@ export function parseTap(text: string): Parsed {
   const failedIds: string[] = [];
   let tests: number | null = null;
   let failed = 0;
-  lines.forEach((line, index) => {
+  for (const [index, line] of lines.entries()) {
     const body = line.trimStart();
     const depth = Math.floor((line.length - body.length) / 4);
     const subtest = /^# Subtest: (.*)$/u.exec(body);
     if (subtest !== null) {
       stack.length = depth;
       stack[depth] = subtest[1] ?? '';
-      return;
+      continue;
     }
     const result = /^(not ok|ok) \d+ - (.*)$/u.exec(body);
     if (result !== null) {
-      if (yamlType(lines, index + 1) !== 'test') return;
+      if (yamlType(lines, index + 1) !== 'test') continue;
       const id = stack.slice(0, depth + 1).join(' > ');
       if (result[1] === 'ok') entries.push({ id, status: tapStatus(result[2] ?? '') });
       else failedIds.push(id);
-      return;
+      continue;
     }
-    if (depth !== 0 || line !== body) return;
+    if (depth !== 0 || line !== body) continue;
     if (/^# tests \d+$/u.test(body)) tests = summed(body, /(\d+)/u);
-    else if (/^# (fail|cancelled) \d+$/u.test(body)) failed += summed(body, /(\d+)/u);
-  });
+    else if (/^# (?:fail|cancelled) \d+$/u.test(body)) failed += summed(body, /(\d+)/u);
+  }
   return {
     entries,
     failedIds,
@@ -154,7 +154,7 @@ export function parseTap(text: string): Parsed {
 }
 
 export function canonical(entries: readonly Entry[]): string {
-  const lines = entries.map(lineOf).sort(byteOrder);
+  const lines = entries.map((entry) => lineOf(entry)).toSorted(byteOrder);
   return lines.length === 0 ? '' : `${lines.join('\n')}\n`;
 }
 
@@ -165,7 +165,7 @@ const baselineEntries = (text: string): Entry[] =>
     .filter((line) => line !== '')
     .map((line) => {
       const cut = line.lastIndexOf(' ');
-      return cut < 0
+      return cut === -1
         ? { id: line, status: '' }
         : { id: line.slice(0, cut), status: line.slice(cut + 1) };
     });
@@ -188,8 +188,9 @@ export function readBase(file: string, cwd: string): BaseRead {
     return { state: 'unreadable', reason: 'HEAD^1 does not resolve to a commit' };
   }
   try {
-    if (git(['ls-tree', 'HEAD^1', '--', file]).trim() === '') return { state: 'absent' };
-    return { state: 'present', text: git(['show', `HEAD^1:${file}`]).replaceAll('\r', '') };
+    return git(['ls-tree', 'HEAD^1', '--', file]).trim() === ''
+      ? { state: 'absent' }
+      : { state: 'present', text: git(['show', `HEAD^1:${file}`]).replaceAll('\r', '') };
   } catch {
     return { state: 'unreadable', reason: `git could not read ${file} at HEAD^1` };
   }
@@ -204,12 +205,12 @@ interface Change {
 const compare = (before: readonly Entry[], after: readonly Entry[]): Change => {
   const was = new Map(before.map((entry) => [entry.id, entry.status]));
   const now = new Map(after.map((entry) => [entry.id, entry.status]));
-  const added = after.filter((entry) => !was.has(entry.id)).map(lineOf);
-  const removed = before.filter((entry) => !now.has(entry.id)).map(lineOf);
+  const added = after.filter((entry) => !was.has(entry.id)).map((entry) => lineOf(entry));
+  const removed = before.filter((entry) => !now.has(entry.id)).map((entry) => lineOf(entry));
   const restatused = after
     .filter((entry) => was.has(entry.id) && was.get(entry.id) !== entry.status)
     .map((entry) => `${entry.id}: ${was.get(entry.id) ?? ''} -> ${entry.status}`);
-  return { added: added.sort(byteOrder), removed: removed.sort(byteOrder), restatused };
+  return { added: added.toSorted(byteOrder), removed: removed.toSorted(byteOrder), restatused };
 };
 
 const changeCount = (change: Change): string =>
@@ -229,9 +230,9 @@ const unifiedDiff = (baseline: string, before: string, after: string): string =>
   const lines = [
     ...[...was].filter((line) => !now.has(line)).map((line) => `-${line}`),
     ...[...now].filter((line) => !was.has(line)).map((line) => `+${line}`),
-  ].sort((a, b) => {
+  ].toSorted((a, b) => {
     const byId = byteOrder(a.slice(1), b.slice(1));
-    return byId !== 0 ? byId : byteOrder(a, b);
+    return byId === 0 ? byteOrder(a, b) : byId;
   });
   return `--- a/${baseline}\n+++ b/${baseline}\n${lines.map((line) => `${line}\n`).join('')}`;
 };
@@ -243,7 +244,7 @@ const duplicates = (entries: readonly Entry[]): string[] => {
     if (seen.has(entry.id)) twice.add(entry.id);
     seen.add(entry.id);
   }
-  return [...twice].sort(byteOrder);
+  return [...twice].toSorted(byteOrder);
 };
 
 // Conditions (a) to (c) and the run's own failures, in words.
@@ -322,8 +323,8 @@ const checkIgnored = (opts: RunOptions, parsed: Parsed, baseText: string, io: Io
   const wanted = baselineEntries(baseText)
     .filter((entry) => entry.status === 'ignored')
     .map((entry) => entry.id)
-    .sort(byteOrder);
-  const got = parsed.entries.map((entry) => entry.id).sort(byteOrder);
+    .toSorted(byteOrder);
+  const got = parsed.entries.map((entry) => entry.id).toSorted(byteOrder);
   const notOk = parsed.entries.filter((entry) => entry.status !== 'run').map((entry) => entry.id);
   let pass = true;
   if (wanted.length === 0) {
@@ -370,9 +371,10 @@ const verdict = (opts: RunOptions, parsed: Parsed, baseText: string, io: Io): bo
     pass = false;
   }
   const runText = canonical(parsed.entries);
-  if (runText !== canonical(baselineEntries(baseText))) {
+  const wantedText = canonical(baselineEntries(baseText));
+  if (runText !== wantedText) {
     io.write(`test identity: FAIL the run's ids differ from ${opts.baseline}:\n`);
-    io.write(unifiedDiff(opts.baseline, canonical(baselineEntries(baseText)), runText));
+    io.write(unifiedDiff(opts.baseline, wantedText, runText));
     pass = false;
   }
   return disclose(opts, parsed.entries, io) && pass;
@@ -413,7 +415,7 @@ const isMode = (value: string | undefined): value is Mode =>
 
 if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {
   const [mode, baseline] = process.argv.slice(2);
-  if (!isMode(mode) || baseline === undefined || process.argv.length !== 4) {
+  if (baseline === undefined || !isMode(mode) || process.argv.length !== 4) {
     process.stderr.write('usage: test-ids.ts <libtest|libtest-ignored|tap> <baseline>\n');
     process.exitCode = 2;
   } else {

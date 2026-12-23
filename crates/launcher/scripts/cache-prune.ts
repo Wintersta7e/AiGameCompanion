@@ -58,7 +58,7 @@ const parse = (listJson: string): { caches: Cache[]; problems: string[] } => {
   if (!Array.isArray(data)) return { caches: [], problems: ['the cache list is not a JSON array'] };
   const caches: Cache[] = [];
   const problems: string[] = [];
-  data.forEach((entry: unknown, i: number) => {
+  for (const [i, entry] of (data as unknown[]).entries()) {
     const ok =
       isRecord(entry) &&
       Number.isSafeInteger(entry['id']) &&
@@ -68,11 +68,11 @@ const parse = (listJson: string): { caches: Cache[]; problems: string[] } => {
       !Number.isNaN(Date.parse(entry['createdAt']));
     if (!ok) {
       problems.push(`entry ${i} lacks a numeric id and size, a key or a creation time`);
-      return;
+      continue;
     }
     if (entry['ref'] !== MAIN_REF) {
       problems.push(`entry ${i} (${String(entry['key'])}) is not on ${MAIN_REF}`);
-      return;
+      continue;
     }
     caches.push({
       id: Number(entry['id']),
@@ -80,7 +80,7 @@ const parse = (listJson: string): { caches: Cache[]; problems: string[] } => {
       sizeInBytes: Number(entry['sizeInBytes']),
       createdAt: String(entry['createdAt']),
     });
-  });
+  }
   return { caches, problems };
 };
 
@@ -94,7 +94,7 @@ const reasonOf = (error: unknown): string => {
   const stderr = isRecord(error) ? error['stderr'] : undefined;
   const text = typeof stderr === 'string' ? stderr.trim() : '';
   const fallback = error instanceof Error ? error.message : 'unknown error';
-  return (text === '' ? fallback : text).split('\n')[0] ?? '';
+  return (text === '' ? fallback : text).split('\n', 1)[0] ?? '';
 };
 
 // The ids to delete: every cache of a family but its newest.
@@ -108,7 +108,7 @@ export const plan = (caches: readonly Cache[]): { keep: Cache[]; remove: Cache[]
   }
   const remove: Cache[] = [];
   for (const members of families.values()) {
-    const [newest, ...older] = [...members].sort(newestFirst);
+    const [newest, ...older] = members.toSorted(newestFirst);
     if (newest !== undefined) keep.push(newest);
     remove.push(...older);
   }
@@ -132,7 +132,7 @@ export const run = (
   const rows = [
     ...result.keep.map((cache) => ({ cache, verdict: 'keep' })),
     ...result.remove.map((cache) => ({ cache, verdict: 'delete' })),
-  ].sort((a, b) => {
+  ].toSorted((a, b) => {
     const byFamily = (familyOf(a.cache.key) ?? '').localeCompare(familyOf(b.cache.key) ?? '');
     return byFamily === 0 ? newestFirst(a.cache, b.cache) : byFamily;
   });
@@ -143,7 +143,7 @@ export const run = (
   say(
     `listed ${caches.length} caches (${gib(sum(caches))}); keep ${result.keep.length} (${gib(sum(result.keep))}), delete ${result.remove.length} (${gib(sum(result.remove))})`,
   );
-  if (remove !== null && problems.length === 0 && !truncated) {
+  if (!truncated && remove !== null && problems.length === 0) {
     let deleted = 0;
     for (const cache of result.remove) {
       try {

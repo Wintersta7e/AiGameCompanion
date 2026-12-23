@@ -250,8 +250,6 @@ pub(crate) fn open_game_logs(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(let_underscore_drop, reason = "test cleanup is best-effort")]
-
     use super::{ScanOutcome, merge_scan};
     use crate::models::{Game, GameSource};
 
@@ -373,7 +371,7 @@ mod tests {
     fn fake_steam_dir(label: &str, second_manifest: &str) -> std::path::PathBuf {
         let steam =
             std::env::temp_dir().join(format!("aigc_fake_steam_{}_{label}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&steam);
+        drop(std::fs::remove_dir_all(&steam));
         let apps = steam.join("steamapps");
         std::fs::create_dir_all(&apps).unwrap();
         let library = steam.display().to_string().replace('\\', "\\\\");
@@ -404,7 +402,7 @@ mod tests {
             game("steam_20", "Twenty", 5000),
         ];
         let merged = merge_scan(&stored, outcome);
-        let _ = std::fs::remove_dir_all(steam);
+        drop(std::fs::remove_dir_all(steam));
         merged
     }
 
@@ -444,7 +442,7 @@ mod tests {
         let outcome = crate::discovery::steam::scan_steam_dir(
             &steamlocate::SteamDir::from_dir(&steam).unwrap(),
         );
-        let _ = std::fs::remove_dir_all(&steam);
+        drop(std::fs::remove_dir_all(&steam));
         let stored: Vec<Game> = serde_json::from_str(
             r#"[{"id":"steam_10","name":"Ten","source":"steam","source_id":"10","play_time_minutes":300,"notes":"my notes"}]"#,
         )

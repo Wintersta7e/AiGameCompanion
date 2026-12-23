@@ -1043,7 +1043,8 @@ mod imp {
         // `found`, which outlives the call and is not touched by anything
         // else meanwhile. A stale `parent` only makes the call enumerate
         // nothing.
-        let _ = unsafe {
+        // Its return value is documented as unused.
+        let _enumerated = unsafe {
             EnumChildWindows(
                 Some(parent),
                 Some(push_child),
@@ -1080,9 +1081,10 @@ mod imp {
         let minimized = unsafe { IsIconic(handle) }.as_bool();
         // A minimized target is not restored by SetForegroundWindow alone.
         if minimized {
-            // SAFETY: ShowWindow takes the handle by value and reports failure
-            // through its return value; a stale handle is not UB.
-            let _ = unsafe { ShowWindow(handle, SW_RESTORE) };
+            // SAFETY: ShowWindow takes the handle by value; a stale handle is
+            // not UB. It returns whether the window was visible before the
+            // call, which says nothing about success.
+            let _was_visible = unsafe { ShowWindow(handle, SW_RESTORE) };
         }
         // SAFETY: SetForegroundWindow takes the handle by value and reports
         // failure through its return value, logged below.
@@ -1251,31 +1253,7 @@ mod tests {
         println!("library game with no id: {:?}", found.game_key);
         assert_eq!(found.game_key, r"exe:c:\games\foo\bin\foo.exe");
         assert!(found.linked, "still a library game");
-        for (source_id, app_id) in [
-            ("62a", None),
-            ("", None),
-            ("-1", None),
-            ("+620", None),
-            ("0", None),
-            ("4294967296", None),
-            ("4294967295", Some(u32::MAX)),
-        ] {
-            let found = classify(
-                r"C:\Games\Foo\foo.exe",
-                7,
-                &[steam_game("steam_x", source_id)],
-                &nothing_linked,
-            );
-            println!("Steam source_id {source_id:?}: {:?}", found.identity);
-            assert_eq!(
-                found.identity,
-                Identity::Library {
-                    game_id: "steam_x".to_owned(),
-                    steam_app_id: app_id,
-                },
-                "{source_id:?}"
-            );
-        }
+        steam_ids_are_whole_numbers(&nothing_linked);
         let not_steam = Game {
             id: "manual_1".to_owned(),
             source_id: Some("123450".to_owned()),
@@ -1324,6 +1302,36 @@ mod tests {
             classify(r"C:\Games\Foo\foo.exe", 7, &reversed, &nothing_linked).name,
             "RealName"
         );
+    }
+
+    /// `classify_cases`' Steam rows: only a non-zero `u32` in plain digits is an
+    /// app id.
+    fn steam_ids_are_whole_numbers(nothing_linked: &HashSet<(u32, String)>) {
+        for (source_id, app_id) in [
+            ("62a", None),
+            ("", None),
+            ("-1", None),
+            ("+620", None),
+            ("0", None),
+            ("4294967296", None),
+            ("4294967295", Some(u32::MAX)),
+        ] {
+            let found = classify(
+                r"C:\Games\Foo\foo.exe",
+                7,
+                &[steam_game("steam_x", source_id)],
+                nothing_linked,
+            );
+            println!("Steam source_id {source_id:?}: {:?}", found.identity);
+            assert_eq!(
+                found.identity,
+                Identity::Library {
+                    game_id: "steam_x".to_owned(),
+                    steam_app_id: app_id,
+                },
+                "{source_id:?}"
+            );
+        }
     }
 
     #[test]

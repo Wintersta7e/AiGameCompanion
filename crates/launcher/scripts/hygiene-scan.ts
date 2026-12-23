@@ -120,10 +120,11 @@ function contentHits(lines: readonly Line[]): {
     hits.push({ file: line.file, line: line.no, rule, detail });
   };
   if (shapes.length > 0) {
-    for (const found of matchPathShapes(
+    const paths = matchPathShapes(
       shapes,
       lines.map((line) => line.text),
-    )) {
+    );
+    for (const found of paths) {
       const line = lines[found.index];
       if (line !== undefined) add(line, 'local path', found.label);
     }
@@ -145,36 +146,47 @@ function contentHits(lines: readonly Line[]): {
   return { hits, shapes: shapes.length, identity: identity.lines };
 }
 
-// Never-commit paths, script modes, $schema values and line endings.
-function fileHits(
-  root: string,
-  tracked: readonly string[],
-  files: readonly string[],
-  lines: readonly Line[],
-): { readonly hits: ScanHit[]; readonly scripts: number; readonly schemaKeys: number } {
+// Shell scripts that are not executable. Modes come from the index: on a
+// filesystem without modes every file shows as executable.
+const scriptModeHits = (root: string): { readonly hits: ScanHit[]; readonly scripts: number } => {
   const hits: ScanHit[] = [];
-  const add = (file: string, line: number, rule: string, detail: string): void => {
-    hits.push({ file, line, rule, detail });
-  };
-  for (const file of tracked) if (isNeverCommitPath(file)) add(file, 1, 'never-commit file', '');
-  // Modes come from the index: on a filesystem without modes every file
-  // shows as executable.
   const scripts = nulList(git(root, ['ls-files', '--stage', '-z', '--', '*.sh']));
   for (const entry of scripts) {
     const found = /^([0-7]{6}) [0-9a-f]+ [0-3]\t(.+)$/su.exec(entry);
     if (found === null)
       throw new CheckFailure('git ls-files --stage printed an entry it could not read');
     const [, mode = '', file = ''] = found;
-    if (mode !== '100755') add(file, 1, 'script mode', `${mode}, not 100755`);
+    if (mode !== '100755')
+      hits.push({ file, line: 1, rule: 'script mode', detail: `${mode}, not 100755` });
   }
+  return { hits, scripts: scripts.length };
+};
+
+// $schema values that are a URL instead of a path into the repository.
+const schemaHits = (
+  lines: readonly Line[],
+): { readonly hits: ScanHit[]; readonly schemaKeys: number } => {
+  const hits: ScanHit[] = [];
   let schemaKeys = 0;
-  for (const line of lines.filter((item) => item.file.endsWith('.json'))) {
+  const jsonLines = lines.filter((item) => item.file.endsWith('.json'));
+  for (const line of jsonLines) {
     for (const found of line.text.matchAll(/"\$schema"\s*:\s*"([^"]*)"/gu)) {
       schemaKeys += 1;
       if (/^[A-Za-z][A-Za-z0-9+.-]*:/u.test(found[1] ?? ''))
-        add(line.file, line.no, 'schema reference', 'a URL, not a relative path');
+        hits.push({
+          file: line.file,
+          line: line.no,
+          rule: 'schema reference',
+          detail: 'a URL, not a relative path',
+        });
     }
   }
+  return { hits, schemaKeys };
+};
+
+// Files whose attributes ask for any line ending but LF.
+const lineEndingHits = (root: string, files: readonly string[]): ScanHit[] => {
+  const hits: ScanHit[] = [];
   const input = files.map((file) => `${file}\0`).join('');
   const fields = git(root, ['check-attr', '-z', '--stdin', 'eol'], false, input).split('\0');
   if (fields.at(-1) === '') fields.pop();
@@ -184,10 +196,35 @@ function fileHits(
     );
   for (let i = 0; i < fields.length; i += 3) {
     const value = fields[i + 2] ?? '';
-    if (value !== 'lf') add(fields[i] ?? '', 1, 'line endings', `eol is ${value}, not lf`);
+    if (value !== 'lf')
+      hits.push({
+        file: fields[i] ?? '',
+        line: 1,
+        rule: 'line endings',
+        detail: `eol is ${value}, not lf`,
+      });
   }
-  return { hits, scripts: scripts.length, schemaKeys };
+  return hits;
+};
+
+// Never-commit paths, script modes, $schema values and line endings.
+function fileHits(
+  root: string,
+  tracked: readonly string[],
+  files: readonly string[],
+  lines: readonly Line[],
+): { readonly hits: ScanHit[]; readonly scripts: number; readonly schemaKeys: number } {
+  const neverCommit = tracked
+    .filter((file) => isNeverCommitPath(file))
+    .map((file) => ({ file, line: 1, rule: 'never-commit file', detail: '' }));
+  const modes = scriptModeHits(root);
+  const schemas = schemaHits(lines);
+  const hits = [...neverCommit, ...modes.hits, ...schemas.hits, ...lineEndingHits(root, files)];
+  return { hits, scripts: modes.scripts, schemaKeys: schemas.schemaKeys };
 }
+
+const exemptFrom = (hit: ScanHit): boolean =>
+  EXEMPT.some((exempt) => exempt.path === hit.file && exempt.rules.includes(hit.rule));
 
 function scan(write: (line: string) => void): number {
   const root = repoRoot();
@@ -212,8 +249,6 @@ function scan(write: (line: string) => void): number {
   write(`schema keys ${String(paths.schemaKeys)}`);
   if (paths.scripts === 0) failures.push('no tracked *.sh file was found');
   const all = [...content.hits, ...paths.hits];
-  const exemptFrom = (hit: ScanHit): boolean =>
-    EXEMPT.some((exempt) => exempt.path === hit.file && exempt.rules.includes(hit.rule));
   for (const exempt of EXEMPT) {
     const suppressed = all.filter((hit) => hit.file === exempt.path && exemptFrom(hit)).length;
     write(
@@ -222,11 +257,11 @@ function scan(write: (line: string) => void): number {
   }
   const hits = all
     .filter((hit) => !exemptFrom(hit))
-    .sort((a, b) => {
+    .toSorted((a, b) => {
       const byFile = a.file.localeCompare(b.file);
       if (byFile !== 0) return byFile;
       const byLine = a.line - b.line;
-      return byLine !== 0 ? byLine : SCAN_RULES.indexOf(a.rule) - SCAN_RULES.indexOf(b.rule);
+      return byLine === 0 ? SCAN_RULES.indexOf(a.rule) - SCAN_RULES.indexOf(b.rule) : byLine;
     });
   for (const hit of hits) {
     const detail = hit.detail === '' ? '' : ` -- ${hit.detail}`;
@@ -313,12 +348,15 @@ function shellcheck(write: (line: string) => void): number {
 }
 
 // npm writes these two; the launcher's own prettier row leaves them out too.
-const PRETTIER_SKIPPED = ['crates/launcher/package.json', 'crates/launcher/package-lock.json'];
+const PRETTIER_SKIPPED = new Set([
+  'crates/launcher/package.json',
+  'crates/launcher/package-lock.json',
+]);
 
 function prettier(write: (line: string) => void): number {
   const root = repoRoot();
   const files = nulList(git(root, ['ls-files', '-z'])).filter(
-    (file) => /\.(?:md|ya?ml|json)$/u.test(file) && !PRETTIER_SKIPPED.includes(file),
+    (file) => /\.(?:md|ya?ml|json)$/u.test(file) && !PRETTIER_SKIPPED.has(file),
   );
   write(`root prettier: files ${String(files.length)}`);
   if (files.length === 0) {
@@ -344,25 +382,26 @@ const MODES: Readonly<Record<string, (write: (line: string) => void) => number>>
 
 const USAGE = `usage: hygiene-scan.ts ${Object.keys(MODES).join(' | ')}`;
 
+const writeLine = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+
 const main = (args: readonly string[]): number => {
-  const write = (line: string): void => {
-    process.stdout.write(`${line}\n`);
-  };
   const [name = ''] = args;
   const mode = Object.hasOwn(MODES, name) ? MODES[name] : undefined;
-  if (args.length !== 1 || mode === undefined) {
+  if (mode === undefined || args.length !== 1) {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
   try {
-    return mode(write);
+    return mode(writeLine);
   } catch (error: unknown) {
     if (!(error instanceof CheckFailure)) throw error;
     const prefix: Readonly<Record<string, string>> = {
       scan: 'hygiene scan',
       prettier: 'root prettier',
     };
-    write(`${prefix[name] ?? name}: FAIL ${error.message}`);
+    writeLine(`${prefix[name] ?? name}: FAIL ${error.message}`);
     return 1;
   }
 };

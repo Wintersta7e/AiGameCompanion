@@ -1378,8 +1378,11 @@ mod tests {
         view.exchanges.iter().map(|x| x.question.as_str()).collect()
     }
 
-    /// Every file in `dir`, sorted: name, size and modification time.
-    fn listing(dir: &Path) -> Vec<(String, u64, SystemTime)> {
+    /// A listed file: name, size and modification time.
+    type Listed = (String, u64, SystemTime);
+
+    /// Every file in `dir`, sorted.
+    fn listing(dir: &Path) -> Vec<Listed> {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| {
@@ -1737,15 +1740,25 @@ mod tests {
             Err(DELETE_REFUSED_READ_ONLY.to_owned()),
             "delete all"
         );
-        // An answer is kept in memory and sent again, and written nowhere.
-        let snapshot = store.snapshot(readable, Provider::Gemini);
+        read_only_answer_stays_in_memory(&store, readable);
+
+        let after = listing(&dir);
+        println!("after: {after:?}");
+        assert_eq!(after, before, "a read-only run changed the chats folder");
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// In a read-only run an answer is kept in memory and sent again, and
+    /// written nowhere.
+    fn read_only_answer_stays_in_memory(store: &ChatStore, key: &str) {
+        let snapshot = store.snapshot(key, Provider::Gemini);
         let saved = store.append_exchange(
-            readable,
+            key,
             snapshot.clear_generation,
             Some(exchange("Kept?", OffsetDateTime::now_utc())),
             READ_ONLY,
         );
-        let tail = store.snapshot(readable, Provider::Gemini).tail;
+        let tail = store.snapshot(key, Provider::Gemini).tail;
         println!("an answer: {saved:?}, tail {tail:?}");
         assert_eq!(
             saved,
@@ -1759,11 +1772,6 @@ mod tests {
             .map(|turn| (turn.role.as_str(), turn.content.as_str()))
             .collect();
         assert_eq!(sent, [("user", "Kept?"), ("assistant", "Go north.")]);
-
-        let after = listing(&dir);
-        println!("after: {after:?}");
-        assert_eq!(after, before, "a read-only run changed the chats folder");
-        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -2364,13 +2372,18 @@ mod tests {
             );
         }
 
-        // A grounded answer too long to send fits once it is omitted.
+        a_long_grounded_answer_fits_once_omitted(&dir, key, now);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A grounded answer too long to send fits once it is omitted.
+    fn a_long_grounded_answer_fits_once_omitted(dir: &Path, key: &str, now: OffsetDateTime) {
         let long = SavedExchange {
             answer: "g".repeat(40 * 1024),
             search: Some(report(true, "<div>foo</div>")),
             ..exchange("Long search?", now)
         };
-        let store = store_holding(&dir, key, &[exchange("Before?", now), long]);
+        let store = store_holding(dir, key, &[exchange("Before?", now), long]);
         for provider in [Provider::Gemini, Provider::Claude, Provider::Openai] {
             let tail = store.snapshot(key, provider).tail;
             let turns: Vec<(&str, usize)> = tail
@@ -2397,7 +2410,6 @@ mod tests {
                 );
             }
         }
-        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -2495,7 +2507,7 @@ mod tests {
     }
 
     /// The listing of `key`'s files only.
-    fn listing_of(dir: &Path, key: &str) -> Vec<(String, u64, SystemTime)> {
+    fn listing_of(dir: &Path, key: &str) -> Vec<Listed> {
         let hash = file_hash(key).to_string();
         listing(dir)
             .into_iter()
@@ -2558,8 +2570,14 @@ mod tests {
             "memory still holds the cleared chat"
         );
 
-        // A file that cannot be deleted: the chat says so until a clear succeeds.
-        let path = path_of(&dir, a);
+        a_failed_delete_shows_until_a_clear_succeeds(&dir, &store, a);
+        clearing_a_locked_chat_keeps_its_files(&dir, &store);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A file that cannot be deleted: the chat says so until a clear succeeds.
+    fn a_failed_delete_shows_until_a_clear_succeeds(dir: &Path, store: &ChatStore, a: &str) {
+        let path = path_of(dir, a);
         let stuck = path.with_extension("json.bak.5");
         std::fs::write(&path, file_text(a, &[good()])).unwrap();
         std::fs::create_dir(&stuck).unwrap();
@@ -2578,10 +2596,12 @@ mod tests {
         let cleared = store.clear(Some(a), shown, WRITABLE).unwrap();
         println!("cleared again: {:?}", cleared.save);
         assert_eq!(cleared.save, SaveState::On, "a clear after the failure");
+    }
 
-        // A Locked chat is emptied on screen; every file stays.
+    /// A Locked chat is emptied on screen; every file stays.
+    fn clearing_a_locked_chat_keeps_its_files(dir: &Path, store: &ChatStore) {
         let locked = "exe:locked";
-        let path = path_of(&dir, locked);
+        let path = path_of(dir, locked);
         let mut unknown = entry(&exchange("Who is this?", OffsetDateTime::now_utc()));
         unknown["provider"] = serde_json::json!("elsewhere");
         std::fs::write(&path, file_text(locked, &[good(), unknown])).unwrap();
@@ -2590,13 +2610,13 @@ mod tests {
         for n in 1..=99 {
             std::fs::write(path.with_extension(format!("json.bak.{n}")), "older").unwrap();
         }
-        let shown = on_screen(&store, locked);
+        let shown = on_screen(store, locked);
         assert_eq!(
             questions(&store.show(locked, WRITABLE)),
             ["Where next?"],
             "the Locked chat's readable entry"
         );
-        let before = listing(&dir);
+        let before = listing(dir);
         let cleared = store.clear(Some(locked), shown, WRITABLE).unwrap();
         println!(
             "Locked: {:?}, {} exchanges",
@@ -2608,8 +2628,7 @@ mod tests {
             cleared.exchanges.is_empty(),
             "the Locked chat has exchanges"
         );
-        assert_eq!(listing(&dir), before, "a Locked chat's files changed");
-        drop(std::fs::remove_dir_all(&dir));
+        assert_eq!(listing(dir), before, "a Locked chat's files changed");
     }
 
     #[test]
@@ -3061,7 +3080,7 @@ mod tests {
     fn startup_pass_expires() {
         let now = OffsetDateTime::now_utc();
         let dir = temp_dir("startup_pass");
-        let cases = seed_pass_cases(&dir, now);
+        let mut cases = seed_pass_cases(&dir, now);
         let expired = entry(&exchange("Expired", now - Duration::days(701)));
         let fresh = entry(&exchange("Kept", now));
         let unknown = serde_json::json!({ "kind": "note", "text": "From a newer build" });
@@ -3075,7 +3094,7 @@ mod tests {
             "Damaged",
             &[unknown.clone(), expired.clone(), fresh.clone()],
         );
-        let damaged = seed(&path_of(&dir, "Damaged"), &damaged_text, now, 0);
+        seed(&path_of(&dir, "Damaged"), &damaged_text, now, 0);
         seed(
             &path_of(&dir, "Damaged, none expired"),
             file_text("Damaged, none expired", &[unknown, fresh.clone()]),
@@ -3085,12 +3104,15 @@ mod tests {
         // A chat in memory, with an expired entry on disk and an old backup.
         let shown_text = file_text("Shown", &[expired.clone(), fresh.clone()]);
         seed(&path_of(&dir, "Shown"), &shown_text, now, 0);
-        let shown_bak = seed(
-            &bak_of(&path_of(&dir, "Shown")),
-            "not a chat file",
-            now,
-            701,
-        );
+        cases.kept.push((
+            "in memory: backup",
+            seed(
+                &bak_of(&path_of(&dir, "Shown")),
+                "not a chat file",
+                now,
+                701,
+            ),
+        ));
         let store = ChatStore::new(Some(dir.clone()));
         store.load("Shown", WRITABLE);
         let before = listing(&dir);
@@ -3102,18 +3124,7 @@ mod tests {
         store.startup_pass(WRITABLE, now);
         let after = listing(&dir);
         println!("after: {after:#?}");
-        let at = |path: &Path| {
-            let name = path.file_name().unwrap().to_string_lossy();
-            after.iter().find(|(file, ..)| *file == name).cloned()
-        };
-        for (label, path) in &cases.gone {
-            assert!(at(path).is_none(), "{label}: kept");
-        }
-        for (label, path) in cases.kept.iter().chain([&("in memory: backup", shown_bak)]) {
-            let name = path.file_name().unwrap().to_string_lossy();
-            let was = before.iter().find(|(file, ..)| *file == name).cloned();
-            assert_eq!(at(path), was, "{label}: changed");
-        }
+        only_expired_files_went(&cases, &before, &after);
         assert_eq!(
             file_questions(&dir, "Half expired"),
             ["Kept"],
@@ -3123,25 +3134,7 @@ mod tests {
             !bak_of(&half).exists(),
             "a backup of a readable file was made"
         );
-        assert_eq!(
-            file_questions(&dir, "Damaged"),
-            ["Kept"],
-            "damaged: the rewrite"
-        );
-        assert_eq!(
-            std::fs::read_to_string(bak_of(&damaged)).unwrap(),
-            damaged_text,
-            "damaged: the backup"
-        );
-        assert_eq!(
-            file_questions(&dir, "Damaged, none expired").len(),
-            1,
-            "nothing expired: the file changed"
-        );
-        assert!(
-            !bak_of(&path_of(&dir, "Damaged, none expired")).exists(),
-            "nothing expired: a backup"
-        );
+        damaged_files_are_backed_up_when_rewritten(&dir, &damaged_text);
         assert_eq!(
             std::fs::read_to_string(path_of(&dir, "Shown")).unwrap(),
             shown_text,
@@ -3152,18 +3145,64 @@ mod tests {
             "the pass added a chat to memory"
         );
 
-        // Saving off, an expired entry is still removed.
+        let off = pass_with_saving_off(&[expired, fresh], now);
+        remove_all(&[&dir, &off]);
+    }
+
+    /// After the pass a damaged file that held an expired entry is rewritten with
+    /// its old text (`damaged_text`) in a backup; one that held none is untouched.
+    fn damaged_files_are_backed_up_when_rewritten(dir: &Path, damaged_text: &str) {
+        assert_eq!(
+            file_questions(dir, "Damaged"),
+            ["Kept"],
+            "damaged: the rewrite"
+        );
+        assert_eq!(
+            std::fs::read_to_string(bak_of(&path_of(dir, "Damaged"))).unwrap(),
+            damaged_text,
+            "damaged: the backup"
+        );
+        assert_eq!(
+            file_questions(dir, "Damaged, none expired").len(),
+            1,
+            "nothing expired: the file changed"
+        );
+        assert!(
+            !bak_of(&path_of(dir, "Damaged, none expired")).exists(),
+            "nothing expired: a backup"
+        );
+    }
+
+    /// The pass that turned the listing `before` into `after` deleted every file
+    /// of `cases.gone` and left each of `cases.kept` as it was.
+    fn only_expired_files_went(cases: &PassCases, before: &[Listed], after: &[Listed]) {
+        let at = |path: &Path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            after.iter().find(|(file, ..)| *file == name).cloned()
+        };
+        for (label, path) in &cases.gone {
+            assert!(at(path).is_none(), "{label}: kept");
+        }
+        for (label, path) in &cases.kept {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let was = before.iter().find(|(file, ..)| *file == name).cloned();
+            assert_eq!(at(path), was, "{label}: changed");
+        }
+    }
+
+    /// Saving off, an expired entry is still removed. Returns the folder used.
+    fn pass_with_saving_off(entries: &[serde_json::Value], now: OffsetDateTime) -> PathBuf {
         let off = temp_dir("startup_pass_off");
         seed(
             &path_of(&off, "Half expired"),
-            file_text("Half expired", &[expired, fresh]),
+            file_text("Half expired", entries),
             now,
             0,
         );
         ChatStore::new(Some(off.clone())).startup_pass(OFF, now);
         println!("saving off: {:#?}", listing(&off));
         assert_eq!(file_questions(&off, "Half expired"), ["Kept"], "saving off");
-        remove_all(&[&dir, &off]);
+        off
     }
 
     /// Remove each folder a test made, and fail when one is left.

@@ -588,15 +588,21 @@ mod tests {
         assert!(!server.contains(": "), "no message part without a message");
         assert!(!server.contains("config.toml"));
 
-        let long = http_error_message(400, &body(&"\u{e9}".repeat(1_000)), KEY);
+        long_and_leaking_messages_are_cut(KEY, body);
+    }
+
+    /// `http_errors_explain_themselves`' provider texts that may not pass as
+    /// they are: one over the length cap, one repeating the key.
+    fn long_and_leaking_messages_are_cut(key: &str, body: impl Fn(&str) -> String) {
+        let long = http_error_message(400, &body(&"\u{e9}".repeat(1_000)), key);
         assert!(long.contains(&"\u{e9}".repeat(300)));
         assert!(!long.contains(&"\u{e9}".repeat(301)));
         assert!(!long.contains("config.toml"));
 
-        let leaked = http_error_message(400, &body(&format!("API key {KEY} is not valid.")), KEY);
+        let leaked = http_error_message(400, &body(&format!("API key {key} is not valid.")), key);
         println!("{leaked}");
         assert!(leaked.contains("API key [key] is not valid."));
-        assert!(!leaked.contains(KEY));
+        assert!(!leaked.contains(key));
         assert!(!leaked.contains("config.toml"));
     }
 

@@ -40,7 +40,7 @@ answerCommands((cmd) => {
   }
 });
 
-const url = new URL('./SettingsModal.svelte', import.meta.url);
+const url = new URL('SettingsModal.svelte', import.meta.url);
 
 // A mouse press on a close control: the focused key field blurs first, which
 // starts the key save, then the click lands.
@@ -51,7 +51,7 @@ async function typeKeyThenClick(target: HTMLElement, control: string) {
   input.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event);
   input.dispatchEvent(new window.FocusEvent('blur') as unknown as Event);
   const button =
-    target.querySelector<HTMLButtonElement>(`[aria-label="${control}"]`) ??
+    target.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(control)}"]`) ??
     [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === control);
   assert.ok(button, `no ${control} button`);
   button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event);

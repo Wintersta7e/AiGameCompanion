@@ -29,14 +29,11 @@ const asked: Asked[] = [];
 // The other commands the page sent, in order.
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 const lastCall = (cmd: string) => calls.findLast((call) => call.cmd === cmd)?.args;
-// Why the next `clear_chat` is refused; null to clear the chat.
-let clearRefusal: string | null = null;
-// What `load_chat` returns: the chat on screen, as the backend shows it.
-let chatView: Record<string, unknown> = {
-  displayGeneration: 1,
-  exchanges: [],
-  save: { state: 'on' },
-  notice: null,
+const backend: { clearRefusal: string | null; chatView: Record<string, unknown> } = {
+  // Why the next `clear_chat` is refused; null to clear the chat.
+  clearRefusal: null,
+  // What `load_chat` returns: the chat on screen, as the backend shows it.
+  chatView: { displayGeneration: 1, exchanges: [], save: { state: 'on' }, notice: null },
 };
 // Each translation request's shot and its reply, held until the test answers.
 const translations: {
@@ -59,14 +56,14 @@ answerCommands((cmd, args) => {
         openai_model: '',
       };
     case 'load_chat':
-      return chatView;
+      return backend.chatView;
     case 'ask_sage': {
       const channel = args['channel'] as Channel<Record<string, unknown>>;
       // Every event of a request carries the chat generation it was admitted under.
       const head = {
         requestId: args['requestId'],
         conversationId: args['conversationId'],
-        displayGeneration: chatView['displayGeneration'],
+        displayGeneration: backend.chatView['displayGeneration'],
       };
       const send = (event: Record<string, unknown>) => {
         channel.onmessage({ ...head, ...event });
@@ -88,13 +85,13 @@ answerCommands((cmd, args) => {
     case 'link_game':
       return { ...shownGame, linked: true };
     case 'clear_chat':
-      if (clearRefusal !== null) return Promise.reject(new Error(clearRefusal));
-      chatView = {
-        ...chatView,
-        displayGeneration: Number(chatView['displayGeneration']) + 1,
+      if (backend.clearRefusal !== null) return Promise.reject(new Error(backend.clearRefusal));
+      backend.chatView = {
+        ...backend.chatView,
+        displayGeneration: Number(backend.chatView['displayGeneration']) + 1,
         exchanges: [],
       };
-      return chatView;
+      return backend.chatView;
     case 'drop_shot':
     case 'cancel_sage':
     case 'set_active_provider':
@@ -122,7 +119,7 @@ const shownGame = {
   name: 'Third Game',
 };
 
-const overlay = await mountComponent(new URL('./Overlay.svelte', import.meta.url), {}, 'overlay');
+const overlay = await mountComponent(new URL('Overlay.svelte', import.meta.url), {}, 'overlay');
 await emitEvent('overlay-status', {
   hwnd: 1,
   pid: 2,
@@ -194,7 +191,7 @@ const hotkeyShot = async (take: number, id: number) => {
   });
 };
 const translateButton = () =>
-  overlay.target.querySelector<HTMLButtonElement>('.translate-actions button') ?? undefined;
+  overlay.target.querySelector<HTMLButtonElement>(':scope .translate-actions button') ?? undefined;
 const shownText = () => overlay.target.querySelector('.translate-text')?.textContent ?? null;
 
 void test('Overlay: a translation that lands after a newer screenshot is not shown under it', async () => {
@@ -256,7 +253,9 @@ void test('Overlay: an earlier translation is not shown under a newer screenshot
 
 void test('Overlay: turning saving on while an answer streams keeps the answer on screen', async () => {
   const sageText = () =>
-    [...overlay.target.querySelectorAll('.msg.sage .bubble')].map((b) => b.textContent.trim());
+    [...overlay.target.querySelectorAll(':scope .msg.sage .bubble')].map((b) =>
+      b.textContent.trim(),
+    );
   const fromDisk = {
     savedAt: '2026-11-01T10:00:00Z',
     question: 'An older question',
@@ -277,7 +276,12 @@ void test('Overlay: turning saving on while an answer streams keeps the answer o
   await settle();
 
   // Saving turned on: the saved file is read, so the chat gets a new generation.
-  chatView = { displayGeneration: 2, exchanges: [fromDisk], save: { state: 'on' }, notice: null };
+  backend.chatView = {
+    displayGeneration: 2,
+    exchanges: [fromDisk],
+    save: { state: 'on' },
+    notice: null,
+  };
   await emitEvent('saved-chats-changed', null);
   assert.ok(
     sageText().some((text) => text.includes('THE STREAMED')),
@@ -286,7 +290,7 @@ void test('Overlay: turning saving on while an answer streams keeps the answer o
 
   // The answer ends; the store now holds it beside the exchange read from disk.
   request.send({ kind: 'chunk', text: 'ANSWER' });
-  chatView = {
+  backend.chatView = {
     displayGeneration: 2,
     exchanges: [
       fromDisk,
@@ -300,8 +304,9 @@ void test('Overlay: turning saving on while an answer streams keeps the answer o
   assert.deepEqual(sageText(), ['AN OLDER ANSWER', 'THE STREAMED ANSWER'], 'the reloaded chat');
 });
 
+const noteShown = () => overlay.target.textContent.includes('THE ANSWER WAS CUT SHORT');
+
 void test('Overlay: a show over another game keeps no earlier translation', async () => {
-  const noteShown = () => overlay.target.textContent.includes('THE ANSWER WAS CUT SHORT');
   const first = translations.length;
   await hotkeyShot(30, 40);
   await click(translateButton());
@@ -346,7 +351,7 @@ const lastAnswer = () =>
 
 void test('Overlay: nothing is sent about a window until it is linked', async () => {
   await click(labelled('Chat'));
-  chatView = { displayGeneration: 10, exchanges: [], save: { state: 'on' }, notice: null };
+  backend.chatView = { displayGeneration: 10, exchanges: [], save: { state: 'on' }, notice: null };
   await emitEvent('overlay-status', { ...shownGame, linked: false });
   const before = asked.length;
   await type('Can you see this?');
@@ -360,7 +365,8 @@ void test('Overlay: nothing is sent about a window until it is linked', async ()
   await click(labelled('Link third.exe'));
   assert.deepEqual(lastCall('link_game'), { hwnd: 21, pid: 22 });
   assert.equal(input().disabled, false);
-  (await ask('Can you see this now?')).finish();
+  const linked = await ask('Can you see this now?');
+  linked.finish();
   await settle();
 });
 
@@ -385,8 +391,9 @@ void test('Overlay: a failed answer shows why and offers nothing to copy', async
   assert.doesNotMatch(lastAnswer(), /Copy/u);
 });
 
+const loads = () => calls.filter((call) => call.cmd === 'load_chat').length;
+
 void test('Overlay: an answer for a chat no longer on screen is not shown', async () => {
-  const loads = () => calls.filter((call) => call.cmd === 'load_chat').length;
   const request = await ask('Which chat is this?');
   const before = loads();
   request.send({ kind: 'chunk', text: 'WRONG CHAT', displayGeneration: 99 });
@@ -449,6 +456,8 @@ void test('Overlay: a question goes to the provider picked in the list', async (
   await settle();
 });
 
+const shown = () => overlay.target.textContent;
+
 void test('Overlay: New chat clears the chat on screen, or says why it could not', async () => {
   const saved = {
     savedAt: '2026-11-01T10:00:00Z',
@@ -458,17 +467,21 @@ void test('Overlay: New chat clears the chat on screen, or says why it could not
     model: 'm',
     screenshot: false,
   };
-  chatView = { displayGeneration: 20, exchanges: [saved], save: { state: 'on' }, notice: null };
+  backend.chatView = {
+    displayGeneration: 20,
+    exchanges: [saved],
+    save: { state: 'on' },
+    notice: null,
+  };
   await emitEvent('overlay-status', { ...shownGame, linked: true });
-  const shown = () => overlay.target.textContent;
   assert.match(shown(), /A SAVED ANSWER/u);
 
-  clearRefusal = 'the file is in use';
+  backend.clearRefusal = 'the file is in use';
   await click(labelled('New chat'));
   assert.match(shown(), /the file is in use/u);
   assert.match(shown(), /A SAVED ANSWER/u, 'the chat that was kept is not shown');
 
-  clearRefusal = null;
+  backend.clearRefusal = null;
   const request = await ask('Still there?');
   await click(labelled('New chat'));
   assert.deepEqual(lastCall('cancel_sage'), { requestId: request.args['requestId'] });

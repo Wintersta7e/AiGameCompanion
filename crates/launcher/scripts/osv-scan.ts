@@ -33,14 +33,27 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 
+// The lines under a deny.toml table header up to the next table, or undefined
+// when no line is that header. Read line by line: one expression for the whole
+// table could match the blank lines after the header in two ways.
+export const tomlTable = (toml: string, header: string): string | undefined => {
+  const lines = toml.split(/[\n\r\u{2028}\u{2029}]/u);
+  const start = lines.findIndex((line) => line.trimEnd() === header);
+  if (start === -1) return undefined;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => line.startsWith('['));
+  return (end === -1 ? rest : rest.slice(0, end)).join('\n');
+};
+
 // The `id` values of deny.toml's [advisories] ignore array, or null when the
 // table or the array is missing.
 const denyIgnoreIds = (toml: string): Set<string> | null => {
-  const table = /^\[advisories\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/mu.exec(toml)?.[1];
+  const table = tomlTable(toml, '[advisories]');
   const array =
     table === undefined ? undefined : /^ignore\s*=\s*\[([\s\S]*?)^\]/mu.exec(table)?.[1];
-  if (array === undefined) return null;
-  return new Set([...array.matchAll(/\bid\s*=\s*"([^"]+)"/gu)].map((found) => found[1] ?? ''));
+  return array === undefined
+    ? null
+    : new Set(array.matchAll(/\bid\s*=\s*"([^"]+)"/gu).map((found) => found[1] ?? ''));
 };
 
 interface Finding {
@@ -77,7 +90,7 @@ const scannedOf = (result: unknown, root: string): Scanned => {
       name: text(pkg['name']),
       version: text(pkg['version']),
       id: isRecord(vuln) ? text(vuln['id']) : '',
-      aliases: isRecord(vuln) ? list(vuln['aliases']).map(text) : [],
+      aliases: isRecord(vuln) ? list(vuln['aliases']).map((alias) => text(alias)) : [],
     }));
   });
   return { lockfile, packages: entries.length, findings };
@@ -92,6 +105,14 @@ const owned = (finding: Finding, owners: Owners): boolean => {
     : owners.npm.some((entry) => entry.package === finding.name && ids.includes(entry.id));
 };
 
+// Whether the finding is on a crate of Cargo.lock that no build compiles; never
+// when the crate list is unreadable or empty.
+const isLockOnly = (finding: Finding, built: ReadonlySet<string> | string): boolean =>
+  typeof built !== 'string' &&
+  finding.lockfile === CARGO_LOCK &&
+  built.size > 0 &&
+  !built.has(`${finding.name} ${finding.version}`);
+
 // The `<name> <version>` of each crate in `cargo deny list --format json`
 // (keys `<name> <version> <source>`), or why the list is unusable.
 export const builtCrates = (listJson: string): ReadonlySet<string> | string => {
@@ -101,11 +122,12 @@ export const builtCrates = (listJson: string): ReadonlySet<string> | string => {
   } catch (error) {
     return `the cargo-deny crate list is not JSON: ${String(error)}`;
   }
-  if (!isRecord(parsed)) return 'the cargo-deny crate list is not an object';
-  return new Set(Object.keys(parsed).map((key) => key.split(' ').slice(0, 2).join(' ')));
+  return isRecord(parsed)
+    ? new Set(Object.keys(parsed).map((key) => key.split(' ').slice(0, 2).join(' ')))
+    : 'the cargo-deny crate list is not an object';
 };
 
-const reportResults = (osvJson: string): { results: readonly unknown[] } | string => {
+const reportResults = (osvJson: string): string | { results: readonly unknown[] } => {
   let report: unknown;
   try {
     report = JSON.parse(osvJson);
@@ -146,12 +168,7 @@ export const check = (
       counts.findings += scanned.findings.length;
       for (const f of scanned.findings) {
         if (owned(f, owners)) counts.accepted += 1;
-        else if (
-          f.lockfile === CARGO_LOCK &&
-          typeof built !== 'string' &&
-          built.size > 0 &&
-          !built.has(`${f.name} ${f.version}`)
-        ) {
+        else if (isLockOnly(f, built)) {
           counts.lockOnly += 1;
           notes.push(`lock-only (not built): ${f.name} ${f.version} ${f.id}`);
         } else

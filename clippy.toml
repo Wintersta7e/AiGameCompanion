@@ -1,3 +1,6 @@
+# Clippy defaults to 25 and 100. A function over either is split at a named step.
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 80
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
