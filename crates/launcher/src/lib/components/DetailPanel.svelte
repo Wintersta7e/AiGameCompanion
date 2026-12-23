@@ -33,11 +33,13 @@
 
   // Cover art drives the accent: recompute whenever the selection changes.
   $effect(() => {
-    if (game) {
-      coverError = false;
-      fileError = null;
-      setAccentFromGame(game);
+    if (!game) {
+      return;
     }
+
+    coverError = false;
+    fileError = null;
+    setAccentFromGame(game);
   });
 
   // Per-source dot colour (matches the sidebar rows).

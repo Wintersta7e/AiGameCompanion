@@ -122,7 +122,7 @@ const shownGame = {
   name: 'Third Game',
 };
 
-const overlay = await mountComponent(new URL('./Overlay.svelte', import.meta.url), {}, 'overlay');
+const overlay = await mountComponent(new URL('Overlay.svelte', import.meta.url), {}, 'overlay');
 await emitEvent('overlay-status', {
   hwnd: 1,
   pid: 2,

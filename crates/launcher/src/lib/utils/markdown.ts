@@ -10,10 +10,10 @@ interface MdItem {
 }
 
 export type MdNode =
+  | MdItem
   | { kind: 'para'; children: MdNode[] }
   | { kind: 'heading'; children: MdNode[] }
   | { kind: 'list'; ordered: boolean; start: number; items: MdItem[] }
-  | MdItem
   | { kind: 'code'; text: string }
   | { kind: 'quote'; children: MdNode[] }
   | { kind: 'rule' }
@@ -39,7 +39,7 @@ const ENTITIES = new Map([
   ['gt', '>'],
   ['quot', '"'],
   ['#39', "'"],
-  ['nbsp', ' '],
+  ['nbsp', '\u{A0}'],
 ]);
 
 /**
@@ -48,7 +48,7 @@ const ENTITIES = new Map([
  * @internal
  */
 export function decodeEntities(text: string): string {
-  return text.replace(
+  return text.replaceAll(
     /&(amp|lt|gt|quot|#39|nbsp);/gu,
     (entity, name: string) => ENTITIES.get(name) ?? entity,
   );

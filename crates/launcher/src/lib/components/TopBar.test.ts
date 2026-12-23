@@ -28,7 +28,7 @@ const store = (await import(
   new URL('../stores/companion.svelte.ts', import.meta.url).href
 )) as typeof import('../stores/companion.svelte.ts');
 let settingsOpened = 0;
-const bar = await mountComponent(new URL('./TopBar.svelte', import.meta.url), {
+const bar = await mountComponent(new URL('TopBar.svelte', import.meta.url), {
   onOpenSettings: () => {
     settingsOpened += 1;
   },
@@ -74,7 +74,7 @@ void test('TopBar: the gear opens Settings', async () => {
 });
 
 void test('StatusBar: names the failed hotkeys, the version and the number of games', async () => {
-  const url = new URL('./StatusBar.svelte', import.meta.url);
+  const url = new URL('StatusBar.svelte', import.meta.url);
   const ready = await mountComponent(url, { gameCount: 1 });
   assert.match(ready.target.textContent, /Hotkeys ready\s+1 game\s+Sage v9\.8\.7/u);
   await ready.unmount();

@@ -137,9 +137,11 @@ void test('replaced: a take a newer one replaced leaves the slot empty, with no 
   assert.equal(replaced(taking(5), 5), NO_SHOT);
   assert.equal(replaced(taking(6), 5).kind, 'taking', 'a newer take is untouched');
   for (const [kind, state] of EVERY_STATE) {
-    if (kind !== 'taking') {
-      assert.equal(replaced(state, 1), state, kind);
-      assert.equal(heldShot(state, gone, { seq: 1, take: 2 }), state, kind);
+    if (kind === 'taking') {
+      continue;
     }
+
+    assert.equal(replaced(state, 1), state, kind);
+    assert.equal(heldShot(state, gone, { seq: 1, take: 2 }), state, kind);
   }
 });

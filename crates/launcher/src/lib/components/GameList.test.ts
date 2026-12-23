@@ -24,7 +24,7 @@ const store = (await import(
   new URL('../stores/games.svelte.ts', import.meta.url).href
 )) as typeof import('../stores/games.svelte.ts');
 await store.scanGames();
-const list = await mountComponent(new URL('./GameList.svelte', import.meta.url), {});
+const list = await mountComponent(new URL('GameList.svelte', import.meta.url), {});
 
 const text = () => list.target.textContent;
 const button = (label: string) =>

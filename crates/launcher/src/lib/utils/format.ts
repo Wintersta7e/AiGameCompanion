@@ -3,15 +3,14 @@ export function formatPlayTime(minutes: number, verbose = false): string {
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
-  if (!verbose || mins === 0) return `${hours}h`;
-  return `${hours}h ${mins}m`;
+  return !verbose || mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
 }
 
 export function formatLastPlayed(dateStr: string | null): string {
   if (!dateStr) return 'Never';
   try {
     const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return 'Unknown';
+    if (Number.isNaN(date.getTime())) return 'Unknown';
     const now = new Date();
     const diffMs = now.getTime() - date.getTime();
     // A clock set back (or a time written elsewhere) puts it ahead: no "ago" fits, so show the date.

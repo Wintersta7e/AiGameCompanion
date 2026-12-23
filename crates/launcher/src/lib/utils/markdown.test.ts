@@ -158,7 +158,7 @@ void test('toNodes: entities decode once, code spans not at all', () => {
   assert.equal(textOf(paraChildren('1 &lt; 2 &gt; 0')), '1 < 2 > 0');
   assert.equal(textOf(paraChildren('&copy;')), '&copy;');
   assert.equal(textOf(paraChildren('&amp;lt;')), '&lt;');
-  assert.equal(decodeEntities('&amp;lt; &quot;&#39;&nbsp;'), '&lt; "\' ');
+  assert.equal(decodeEntities('&amp;lt; &quot;&#39;&nbsp;'), '&lt; "\'\u{A0}');
   assert.deepEqual(paraChildren('`a &amp; b`'), [{ kind: 'codeInline', text: 'a &amp; b' }]);
 });
 
@@ -187,7 +187,7 @@ void test('toNodes: every fixture converts to the closed set of kinds', (t) => {
   t.diagnostic(`fixtures ${String(outputs.length)}, nodes ${String(nodes.length)}`);
   assert.deepEqual(unknown, []);
   assert.deepEqual(
-    KINDS.filter((kind) => !nodes.some((node) => node.kind === kind)),
+    KINDS.filter((kind) => nodes.every((node) => node.kind !== kind)),
     [],
     'a kind no fixture produced',
   );

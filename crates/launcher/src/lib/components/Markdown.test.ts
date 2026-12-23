@@ -10,7 +10,7 @@ answerCommands((_cmd, args) => {
 });
 
 const show = (content: string, complete = true) =>
-  mountComponent(new URL('./Markdown.svelte', import.meta.url), {
+  mountComponent(new URL('Markdown.svelte', import.meta.url), {
     content,
     complete,
     streaming: !complete,

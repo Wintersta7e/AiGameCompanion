@@ -31,7 +31,7 @@ answerCommands((cmd, args) => {
 });
 
 const store = (await import(
-  new URL('./games.svelte.ts', import.meta.url).href
+  new URL('games.svelte.ts', import.meta.url).href
 )) as typeof import('./games.svelte.ts');
 await store.loadGames();
 

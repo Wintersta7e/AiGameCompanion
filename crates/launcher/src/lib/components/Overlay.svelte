@@ -140,10 +140,12 @@
   // one asked with saving off is never written, so it would be lost.
   let reloadWhenAnswered = $state(false);
   $effect(() => {
-    if (reloadWhenAnswered && !asking) {
-      reloadWhenAnswered = false;
-      void reloadChat();
+    if (!reloadWhenAnswered || asking) {
+      return;
     }
+
+    reloadWhenAnswered = false;
+    void reloadChat();
   });
   let messages = $state<Msg[]>([]);
   // The saved chat on screen: Rust's number for it (0 = none), and whether it
@@ -246,8 +248,8 @@
       (last?.streaming ? 1 : 0) +
       (hintChips ? 1 : 0);
     const el = msglistEl;
-    if (!el || growth === 0) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight > FOLLOW_SLACK) return;
+    if (!el || growth === 0 || el.scrollHeight - el.scrollTop - el.clientHeight > FOLLOW_SLACK)
+      return;
     void tick().then(() => {
       el.scrollTop = el.scrollHeight;
     });
@@ -385,10 +387,12 @@
   function startTaking(slot: ShotSlot, seq: number) {
     setBitmap(slot, null);
     setShot(slot, taking(seq));
-    if (slot === 'translate') {
-      translateText = '';
-      translateError = '';
+    if (slot !== 'translate') {
+      return;
     }
+
+    translateText = '';
+    translateError = '';
   }
 
   // Replace a slot's drawn preview, freeing the old one.
@@ -508,11 +512,13 @@
     }
     setShot(slot, next);
     if (held.shot) await drawShot(slot, held.shot.id);
-    if (slot === 'translate') {
-      // The button was disabled while the screenshot was taken.
-      await tick();
-      focusTranslate();
+    if (slot !== 'translate') {
+      return;
     }
+
+    // The button was disabled while the screenshot was taken.
+    await tick();
+    focusTranslate();
   }
 
   // Focus Translate for the hotkey. The ring is asked for: after a mouse click
@@ -727,10 +733,12 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    if (sendsQuestion(event)) {
-      event.preventDefault();
-      void send();
+    if (!sendsQuestion(event)) {
+      return;
     }
+
+    event.preventDefault();
+    void send();
   }
 
   async function hideOverlay() {

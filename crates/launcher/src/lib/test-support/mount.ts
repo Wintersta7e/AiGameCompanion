@@ -14,9 +14,9 @@ export const window = new Window({ url: 'http://localhost/' });
 // own `Event` family is replaced so events a test dispatches are happy-dom's.
 const scope = globalThis as unknown as Record<string, unknown>;
 const dom = window as unknown as Record<string, unknown>;
-const replaced = ['Event', 'EventTarget', 'CustomEvent', 'navigator'];
+const replaced = new Set(['Event', 'EventTarget', 'CustomEvent', 'navigator']);
 for (const name of Object.getOwnPropertyNames(window)) {
-  if (name in scope && !replaced.includes(name)) continue;
+  if (name in scope && !replaced.has(name)) continue;
   try {
     scope[name] = dom[name];
   } catch {

@@ -235,11 +235,13 @@
   }
 
   $effect(() => {
-    if (open) {
-      section = 'providers';
-      deleteResult = '';
-      void load();
+    if (!open) {
+      return;
     }
+
+    section = 'providers';
+    deleteResult = '';
+    void load();
   });
 
   function onBackdrop(e: MouseEvent) {
