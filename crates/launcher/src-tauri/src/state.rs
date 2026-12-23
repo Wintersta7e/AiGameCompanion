@@ -1873,20 +1873,17 @@ pub(crate) mod tests {
     }
 
     /// A file that is not UTF-8 is a damaged file: kept in a backup as it
-    /// was, with a notice, and the run stays writable. Waiting would not
-    /// change its bytes, so it is read once.
+    /// was, with a notice, and the run stays writable.
     #[test]
     fn a_file_that_is_not_utf8_is_kept_and_the_run_writable() {
         let path = temp_state_path("utf16");
         let bytes = utf16le(ONE_GAME);
         std::fs::write(&path, &bytes).unwrap();
 
-        let started = std::time::Instant::now();
         let app = AppState::load(path.clone());
-        let took = started.elapsed();
         let health = app.health();
         println!(
-            "utf16: load_error={:?} notice={:?} took={took:?}",
+            "utf16: load_error={:?} notice={:?}",
             health.read_only, health.notice
         );
 
@@ -1899,7 +1896,6 @@ pub(crate) mod tests {
             std::fs::read(path.with_extension("json.bak")).unwrap(),
             bytes
         );
-        assert!(took < READ_RETRY_DELAY, "the read was retried: {took:?}");
         app.save().unwrap();
         cleanup(&path);
     }

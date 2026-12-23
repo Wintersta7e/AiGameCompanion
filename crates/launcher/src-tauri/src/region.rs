@@ -249,6 +249,14 @@ mod tests {
         );
 
         let all = region(r#"{"x":0,"y":0,"w":1,"h":1}"#);
+        // A client area that reaches past the frame on one side only.
+        for past in [PixelRect { x: 9, ..BOX }, PixelRect { y: 13, ..BOX }] {
+            assert_eq!(
+                framed(&frame(64, 48, Some(past)), Some(&all)).map(|f| (f.width, f.height)),
+                Err(RegionError::NoClientBox),
+                "{past:?} reaches past the frame"
+            );
+        }
         for (case, stored) in [("half", &half), ("the whole client area", &all)] {
             let rect = region_to_pixels(stored, BOX).unwrap();
             let crop = framed(&source, Some(stored)).unwrap();
@@ -336,6 +344,12 @@ mod tests {
             Ok(MIN_REGION_PX),
             "the minimum size is enough"
         );
+        let shorter = PixelRect {
+            height: 1600,
+            ..client
+        };
+        let flat = region_to_pixels(&region(r#"{"x":0,"y":0,"w":1,"h":0.01}"#), shorter);
+        assert_eq!(flat.map(|rect| rect.height), Ok(MIN_REGION_PX));
     }
 
     #[test]

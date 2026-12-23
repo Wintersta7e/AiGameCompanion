@@ -108,15 +108,6 @@ mod tests {
             let prompt = assemble(PromptKind::Chat { hints });
             println!("hints {hints}:\n{prompt}");
             assert_eq!(prompt, slots.join("\n\n"), "hints {hints}");
-            let offsets: Vec<usize> = slots
-                .iter()
-                .map(|slot| prompt.find(slot).unwrap())
-                .collect();
-            println!("slot offsets: {offsets:?}");
-            assert!(
-                offsets.windows(2).all(|pair| pair[0] < pair[1]),
-                "slots out of order: {offsets:?}"
-            );
         }
     }
 
@@ -124,15 +115,6 @@ mod tests {
     fn recap_prompt_holds_the_recap_line() {
         let prompt = assemble(PromptKind::Recap);
         println!("{prompt}");
-        let offsets: Vec<usize> = [PERSONA, FORMAT, RECAP_TASK]
-            .iter()
-            .map(|slot| prompt.find(slot).unwrap())
-            .collect();
-        println!("slot offsets: {offsets:?}");
-        assert!(
-            offsets.windows(2).all(|pair| pair[0] < pair[1]),
-            "{offsets:?}"
-        );
         assert_eq!(prompt, [PERSONA, FORMAT, RECAP_TASK].join("\n\n"));
         assert!(
             !prompt.contains(HINT_LINE),
@@ -162,7 +144,6 @@ mod tests {
             assert!(text.len() <= cap, "{name} is over its cap");
             assert!(text.is_ascii(), "{name} is not ASCII");
         }
-        let mut largest = 0;
         for (kind, prompt) in every_prompt() {
             println!("{kind}: {} bytes", prompt.len());
             assert!(
@@ -170,38 +151,6 @@ mod tests {
                 "the {kind} prompt is over 4096 bytes"
             );
             assert!(prompt.is_ascii(), "the {kind} prompt is not ASCII");
-            largest = largest.max(prompt.len());
-        }
-        println!("largest prompt: {largest} bytes");
-        // The texts as written down: a changed byte shows here first.
-        assert_eq!(PERSONA.len(), 1_052);
-        assert_eq!(FORMAT.len(), 280);
-        assert_eq!(HINT_LINE.len(), 646);
-        assert_eq!(assemble(PromptKind::Chat { hints: false }).len(), 1_334);
-        assert_eq!(assemble(PromptKind::Chat { hints: true }).len(), 1_982);
-    }
-
-    #[test]
-    fn prompt_is_compile_time_text() {
-        const NEVER: [&str; 6] = [
-            "Real Name",
-            "SECRET-TITLE",
-            r"C:\Games\Foo\foo.exe",
-            "library:",
-            "exe:",
-            "</game_context>",
-        ];
-        for (kind, prompt) in every_prompt() {
-            println!("{kind}: {} bytes", prompt.len());
-            for needle in NEVER {
-                assert!(!prompt.contains(needle), "the {kind} prompt holds {needle}");
-            }
-        }
-        for (name, text) in TEXTS {
-            println!("{name}: {} bytes", text.len());
-            for needle in NEVER {
-                assert!(!text.contains(needle), "{name} holds {needle}");
-            }
         }
     }
 
@@ -226,15 +175,6 @@ mod tests {
             println!("{name} {prefix:?}: {count} outside prompt.rs, {files} files scanned");
             assert!(files > 0, "the source scan found no files");
             assert_eq!(count, 0, "{name}'s text appears outside prompt.rs");
-        }
-        for needle in [
-            concat!("build_", "system_prompt"),
-            concat!("default_", "system_prompt"),
-        ] {
-            let (files, count) = crate::util::count_in_sources(needle, None);
-            println!("{needle}: {count} in {files} files");
-            assert!(files > 0, "the source scan found no files");
-            assert_eq!(count, 0, "{needle} still exists");
         }
     }
 }

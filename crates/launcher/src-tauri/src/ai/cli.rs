@@ -2185,6 +2185,49 @@ mod tests {
         assert_eq!(shell_escape(""), "''");
     }
 
+    // ---------------- stderr lines ----------------
+
+    #[tokio::test]
+    async fn a_skipped_line_ends_after_its_newline() {
+        // Read two bytes at a time, so the line spans several reads.
+        let mut reader = BufReader::with_capacity(2, b"a long rest\nnext".as_slice());
+        skip_line(&mut reader).await.unwrap();
+        let mut rest = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut rest)
+            .await
+            .unwrap();
+        assert_eq!(rest, "next");
+    }
+
+    #[test]
+    fn a_cut_drops_only_a_split_character() {
+        for (bytes, kept) in [
+            (b"ab\xC3".as_slice(), b"ab".as_slice()),
+            ("ab\u{e9}".as_bytes(), "ab\u{e9}".as_bytes()),
+            (b"a\xFFb", b"a\xFFb"),
+        ] {
+            let mut bytes = bytes.to_vec();
+            cut_to_char(&mut bytes);
+            assert_eq!(bytes, kept);
+        }
+    }
+
+    #[test]
+    fn error_lines_are_told_from_the_rest() {
+        let tail = [
+            "warning: slow start",
+            "  2026-01-01 ERROR: status 401",
+            "Error: not signed in",
+            "no errors so far",
+            "err",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            error_lines(&tail),
+            ["2026-01-01 ERROR: status 401", "Error: not signed in"]
+        );
+    }
+
     // ---------------- validate_model_name ----------------
 
     #[test]
@@ -2204,6 +2247,7 @@ mod tests {
     #[test]
     fn validate_model_name_rejects_empty_and_oversize() {
         assert!(validate_model_name("").is_err());
+        validate_model_name(&"a".repeat(128)).unwrap();
         let oversize = "a".repeat(129);
         assert!(validate_model_name(&oversize).is_err());
     }

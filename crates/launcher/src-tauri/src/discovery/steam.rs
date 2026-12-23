@@ -250,7 +250,7 @@ mod tests {
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
 
-    use super::scan_steam_dir;
+    use super::{resolve_game_exe, scan_steam_dir};
 
     const MANIFEST_10: &str = "\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n\t\"installdir\"\t\t\"Ten\"\n\t\"name\"\t\t\"Ten\"\n}\n";
 
@@ -310,6 +310,108 @@ mod tests {
         let installed = installed.to_string_lossy();
         assert_eq!(found, [("steam_10", Some(&*installed))]);
         assert!(outcome.complete);
+    }
+
+    /// The stale copy may come second too: the installed one read first stays.
+    #[test]
+    fn a_stale_copy_never_replaces_the_installed_game() {
+        let (root, steam) = fake_libraries("stale_second", &["stale"], MANIFEST_10);
+        let installed = steam.join("steamapps").join("common").join("Ten");
+        std::fs::create_dir_all(&installed).unwrap();
+
+        let outcome = scan_steam_dir(&steamlocate::SteamDir::from_dir(&steam).unwrap());
+        drop(std::fs::remove_dir_all(&root));
+
+        let found: Vec<Option<&str>> = outcome
+            .games
+            .iter()
+            .map(|g| g.install_dir.as_deref())
+            .collect();
+        assert_eq!(found, [Some(&*installed.to_string_lossy())]);
+    }
+
+    /// A game whose name Steam has not written yet is skipped, and the scan is
+    /// partial, so the stored entry and its play time are kept.
+    #[test]
+    fn a_game_without_a_name_makes_the_scan_partial() {
+        let manifest = MANIFEST_10.replace("\"name\"\t\t\"Ten\"", "\"name\"\t\t\"\"");
+        let (root, steam) = fake_libraries("no_name", &[], &manifest);
+        let outcome = scan_steam_dir(&steamlocate::SteamDir::from_dir(&steam).unwrap());
+        drop(std::fs::remove_dir_all(&root));
+        assert!(outcome.games.is_empty(), "a nameless game was listed");
+        assert!(!outcome.complete, "the scan claims it saw every game");
+    }
+
+    fn write_file(path: &Path, size: usize) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0; size]).unwrap();
+    }
+
+    /// The exe picked for an install folder holding `files` (path, size), as a
+    /// path inside that folder.
+    fn picked(label: &str, files: &[(&str, usize)]) -> Option<String> {
+        let root =
+            std::env::temp_dir().join(format!("aigc_steam_exe_{}_{label}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        std::fs::create_dir_all(&root).unwrap();
+        for (path, size) in files {
+            let path = root.join(path);
+            write_file(&path, *size);
+        }
+        let (name, path) = resolve_game_exe(&root);
+        drop(std::fs::remove_dir_all(&root));
+        let Some(path) = path else {
+            assert_eq!(name, "", "a name without a path");
+            return None;
+        };
+        let path = PathBuf::from(path);
+        assert_eq!(
+            path.file_name().map(|n| n.to_string_lossy()),
+            Some(name.into())
+        );
+        let inside = path.strip_prefix(&root).unwrap().to_string_lossy();
+        Some(inside.replace('\\', "/"))
+    }
+
+    /// The game is the largest exe that is not a known helper, as deep as the
+    /// usual engine layout puts it.
+    #[test]
+    fn the_largest_exe_that_is_no_helper_is_the_game() {
+        for (label, files, expected) in [
+            (
+                "largest",
+                [("small.exe", 10), ("Big.EXE", 30), ("mid.exe", 20)].as_slice(),
+                Some("Big.EXE"),
+            ),
+            (
+                "helpers",
+                &[
+                    ("game.exe", 10),
+                    ("UnityCrashHandler64.exe", 90),
+                    ("vc_redist.x64.exe", 90),
+                    ("data.pak", 90),
+                ],
+                Some("game.exe"),
+            ),
+            (
+                "engine_layout",
+                &[
+                    ("Foo.exe", 10),
+                    ("Foo/Binaries/Win64/Foo-Win64-Shipping.exe", 50),
+                ],
+                Some("Foo/Binaries/Win64/Foo-Win64-Shipping.exe"),
+            ),
+            (
+                "deepest",
+                &[("a/b/c/d/game.exe", 10)],
+                Some("a/b/c/d/game.exe"),
+            ),
+            ("too_deep", &[("a/b/c/d/e/game.exe", 10)], None),
+            ("only_helpers", &[("setup.exe", 10)], None),
+            ("empty", &[], None),
+        ] {
+            assert_eq!(picked(label, files).as_deref(), expected, "{label}");
+        }
     }
 
     /// A manifest whose `installdir` is empty names no folder: never the

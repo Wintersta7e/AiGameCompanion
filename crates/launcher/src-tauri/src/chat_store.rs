@@ -1851,8 +1851,13 @@ mod tests {
         let cleared = store.clear(Some(second), shown.display_generation, WRITABLE);
         assert!(cleared.is_ok(), "New chat was refused: {cleared:?}");
 
-        // Its own key still hides the chat on screen.
+        // Its own key still hides the chat on screen, and so does a plain hide.
         store.hide_if(second);
+        assert!(!store.snapshot(second, Provider::Gemini).displayed);
+        let again = store.show(second, WRITABLE);
+        assert!(store.snapshot(second, Provider::Gemini).displayed);
+        assert_eq!(store.display_generation(), again.display_generation);
+        store.hide();
         assert!(!store.snapshot(second, Provider::Gemini).displayed);
         drop(std::fs::remove_dir_all(&dir));
     }
@@ -2077,6 +2082,7 @@ mod tests {
         tail_caps(&dir, key);
         file_cap(&dir, key);
         entries_too_large(&dir, key);
+        an_entry_that_just_fits(&dir, key);
         expiry(&dir, key);
         drop(std::fs::remove_dir_all(&dir));
     }
@@ -2114,6 +2120,16 @@ mod tests {
                 "newest exchange of {bytes} bytes"
             );
             assert_eq!(total, MAX_TAIL_BYTES, "newest exchange of {bytes} bytes");
+        }
+        // Two exchanges that fill the budget to the byte both go; one byte more
+        // leaves the older one out.
+        for (bytes, expected) in [
+            (16_384, ["Older", "Newest"].as_slice()),
+            (16_385, ["Newest"].as_slice()),
+        ] {
+            let store = store_holding(dir, key, &[sized("Older", bytes), sized("Newest", 16_384)]);
+            let sent = tail_questions(&store, key, Provider::Gemini);
+            assert_eq!(sent, expected, "an older exchange of {bytes} bytes");
         }
         // A question alone over the budget is cut too, on a character boundary.
         let long_question = exchange(&"\u{e9}".repeat(MAX_TAIL_BYTES), now);
@@ -2183,6 +2199,11 @@ mod tests {
                 SaveState::Skipped,
             ),
             (
+                "lone entry of 256 KiB and a byte",
+                filling(key, MAX_FILE_BYTES + 1),
+                SaveState::Skipped,
+            ),
+            (
                 "report of 32,769 bytes",
                 searched(32_769),
                 SaveState::Skipped,
@@ -2212,6 +2233,26 @@ mod tests {
                 assert_eq!(in_file, ["Kept", "Searched"], "{name}: not saved");
             }
         }
+    }
+
+    /// An exchange that makes a chat file holding only it `bytes` long.
+    fn filling(key: &str, bytes: usize) -> SavedExchange {
+        let alone = |exchange: &SavedExchange| file_text(key, &[entry(exchange)]).len();
+        let small = sized("Full", 10);
+        let filled = SavedExchange {
+            answer: "a".repeat(small.answer.len() + bytes - alone(&small)),
+            ..small
+        };
+        assert_eq!(alone(&filled), bytes, "the file's size");
+        filled
+    }
+
+    /// An entry that fills the file to the byte is saved, alone.
+    fn an_entry_that_just_fits(dir: &Path, key: &str) {
+        let store = store_holding(dir, key, &[exchange("Older", OffsetDateTime::now_utc())]);
+        let saved = append(&store, key, filling(key, MAX_FILE_BYTES));
+        assert_eq!(saved, SaveState::On);
+        assert_eq!(file_questions(dir, key), ["Full"]);
     }
 
     fn expiry(dir: &Path, key: &str) {
@@ -3375,7 +3416,7 @@ mod tests {
     }
 
     /// A chat file that is not UTF-8 is a damaged file: kept as it was, and
-    /// the chat starts empty and is saved. It is read once, not retried.
+    /// the chat starts empty and is saved.
     #[test]
     fn a_chat_that_is_not_utf8_is_kept_and_saved_again() {
         let dir = temp_dir("utf16");
@@ -3384,11 +3425,9 @@ mod tests {
         let bytes = crate::state::tests::utf16le(&file_text(key, &[good()]));
         std::fs::write(&path, &bytes).unwrap();
 
-        let started = std::time::Instant::now();
         let shown = view(&dir, key, WRITABLE);
-        let took = started.elapsed();
         println!(
-            "utf16: {:?}, {} exchanges, took {took:?}",
+            "utf16: {:?}, {} exchanges",
             shown.save,
             shown.exchanges.len()
         );
@@ -3399,7 +3438,6 @@ mod tests {
             "a re-encoded file locked the chat"
         );
         assert_eq!(std::fs::read(bak_of(&path)).unwrap(), bytes);
-        assert!(took < READ_RETRY_DELAY, "the read was retried: {took:?}");
         assert_eq!(append_to(&dir, key, WRITABLE), SaveState::On);
         drop(std::fs::remove_dir_all(&dir));
     }

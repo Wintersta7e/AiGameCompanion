@@ -637,6 +637,35 @@ mod tests {
         }
     }
 
+    /// Gemini knows the roles `user` and `model` only, and the screenshot
+    /// belongs to the question, not to an older turn.
+    #[test]
+    fn roles_and_the_screenshot_go_where_gemini_expects_them() {
+        let request = build_request(
+            &[
+                turn("user", "q1"),
+                turn("assistant", "a1"),
+                turn("user", "q2"),
+            ],
+            " ",
+            Some("QUJD".into()),
+        );
+        let value = serde_json::to_value(&request).unwrap();
+        let contents = value["contents"].as_array().unwrap();
+        let roles: Vec<_> = contents.iter().map(|content| &content["role"]).collect();
+        assert_eq!(roles, ["user", "model", "user"]);
+        let parts: Vec<_> = contents
+            .iter()
+            .map(|content| content["parts"].as_array().map_or(0, Vec::len))
+            .collect();
+        assert_eq!(parts, [1, 1, 2], "the screenshot is on the last question");
+        assert!(value.to_string().contains("QUJD"), "{value}");
+        assert!(
+            request.system_instruction.is_none(),
+            "a blank prompt is sent"
+        );
+    }
+
     #[test]
     fn system_prompt_reaches_gemini_unchanged() {
         let prompt = assemble(PromptKind::Chat { hints: true });
@@ -705,6 +734,11 @@ mod tests {
     /// A local stand-in for Gemini on port 0: it answers one request with
     /// `frames`, each sent after its delay, then ends the response.
     async fn sse_server(frames: Vec<(u64, Vec<u8>)>) -> String {
+        server("200 OK", frames).await
+    }
+
+    /// `sse_server`, answering with `status`.
+    async fn server(status: &'static str, frames: Vec<(u64, Vec<u8>)>) -> String {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -719,8 +753,10 @@ mod tests {
                 }
                 request.extend_from_slice(&buf[..n]);
             }
-            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                        transfer-encoding: chunked\r\n\r\n";
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\n\
+                 transfer-encoding: chunked\r\n\r\n"
+            );
             sock.write_all(head.as_bytes()).await.unwrap();
             for (delay_ms, frame) in frames {
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
@@ -779,6 +815,30 @@ mod tests {
         println!("result {result:?} after {took:?}: {text:?}");
         assert_eq!(result, Ok(()));
         assert_eq!(text, "0 1 2 3 4 done");
+    }
+
+    /// A refused request says why, whatever pieces the body arrives in, and none
+    /// of it reaches the answer.
+    #[tokio::test]
+    async fn a_refused_request_says_why() {
+        let body = br#"{"error":{"message":"API key not valid."}}"#;
+        let (first, rest) = body.split_at(20);
+        let frames = vec![(0, first.to_vec()), (50, rest.to_vec())];
+        let endpoint = server("403 Forbidden", frames).await;
+        let (text, result, _) = stream_with_limits(&endpoint, 1000, 10_000).await;
+        let error = result.expect_err("a refused request is an error");
+        assert!(error.contains("HTTP 403"), "{error}");
+        assert!(error.contains("API key not valid."), "{error}");
+        assert_eq!(text, "");
+    }
+
+    /// An answer without any text is an error, not an empty reply.
+    #[tokio::test]
+    async fn an_answer_with_no_text_is_an_error() {
+        let endpoint = sse_server(vec![(0, b"data: {}\n".to_vec())]).await;
+        let (text, result, _) = stream_with_limits(&endpoint, 1000, 10_000).await;
+        assert_eq!(result, Err("Empty response from API.".to_owned()));
+        assert_eq!(text, "");
     }
 
     /// One frame, then nothing: the request ends at the read limit with the

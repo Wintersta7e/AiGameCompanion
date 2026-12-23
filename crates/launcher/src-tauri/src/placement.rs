@@ -499,11 +499,138 @@ mod tests {
         ]
     }
 
+    /// Rows whose old and new reference rects are both off the origin, so a gap
+    /// measured from the wrong edge shows.
+    fn offset_cases() -> [PlaceCase; 3] {
+        use PlacedFrom::Moved;
+        let record = |panel, scale| {
+            Some(OverlayPlacement {
+                panel,
+                reference: rect(100, 50, 1000, 800),
+                scale,
+                ..OverlayPlacement::default()
+            })
+        };
+        [
+            (
+                "15 near the left and top edges",
+                record(rect(130, 70, 400, 420), 1.0),
+                rect(200, 300, 1200, 700),
+                1.0,
+                &[PRIMARY],
+                placed(230, 320, 400, 420, Moved),
+            ),
+            (
+                "16 near the right and bottom edges",
+                record(rect(650, 400, 400, 420), 1.0),
+                rect(200, 100, 1200, 700),
+                1.0,
+                &[PRIMARY],
+                placed(950, 350, 400, 420, Moved),
+            ),
+            (
+                "17 recorded at 200 %, shown at 100 %",
+                record(rect(140, 90, 700, 900), 2.0),
+                rect(200, 100, 1200, 700),
+                1.0,
+                &[PRIMARY],
+                // Centre (490, 540): the left gap 40 halves to 20; the bottom
+                // gap is 850 - 990 = -140, halved to -70.
+                placed(220, 420, 350, 450, Moved),
+            ),
+        ]
+    }
+
+    /// Rows that turn on which monitor holds the panel, and on its scale.
+    fn monitor_cases() -> [PlaceCase; 7] {
+        use PlacedFrom::{Default, Moved};
+        const BELOW: MonitorArea = area(0, 1040, 1920, 1040, 1.0);
+        let record = |panel, scale| {
+            Some(OverlayPlacement {
+                panel,
+                reference: FULL_HD,
+                scale,
+                ..OverlayPlacement::default()
+            })
+        };
+        [
+            (
+                "18 the monitor to the right",
+                None,
+                SECOND.work,
+                1.0,
+                &[PRIMARY, SECOND],
+                placed(3440, 0, 400, 1040, Default),
+            ),
+            (
+                "19 the monitor below",
+                None,
+                BELOW.work,
+                1.0,
+                &[PRIMARY, BELOW],
+                placed(1520, 1040, 400, 1040, Default),
+            ),
+            (
+                "20 centred on the edge of the right monitor",
+                record(rect(1720, 0, 400, 1040), 1.0),
+                FULL_HD,
+                1.0,
+                &[PRIMARY, SECOND],
+                placed(1920, 0, 400, 1040, Moved),
+            ),
+            (
+                "21 centred on the edge of the monitor below",
+                record(rect(1520, 840, 400, 400), 1.0),
+                FULL_HD,
+                1.0,
+                &[PRIMARY, BELOW],
+                placed(1520, 1040, 400, 400, Moved),
+            ),
+            (
+                "22 smaller than the minimum at 150 %",
+                record(rect(100, 100, 200, 200), 1.0),
+                rect(0, 0, 3840, 2100),
+                1.5,
+                const { &[area(0, 0, 3840, 2100, 1.5)] },
+                placed(150, 150, 480, 600, Moved),
+            ),
+            (
+                "23 a record with no width",
+                record(rect(1500, 20, 0, 900), 1.0),
+                FULL_HD,
+                1.0,
+                &[PRIMARY],
+                placed(1520, 0, 400, 1040, Default),
+            ),
+            (
+                "24 a record with no height",
+                record(rect(1500, 20, 420, 0), 1.0),
+                FULL_HD,
+                1.0,
+                &[PRIMARY],
+                placed(1520, 0, 400, 1040, Default),
+            ),
+        ]
+    }
+
+    #[test]
+    fn rects_saturate_and_need_an_area() {
+        assert_eq!(Rect::from_edges(5, 0, 5, 10), None, "no width");
+        assert_eq!(Rect::from_edges(0, 5, 10, 5), None, "no height");
+        assert_eq!(
+            Rect::from_edges(i64::MIN, 0, i64::MAX, 10),
+            Some(rect(i32::MIN, 0, u32::MAX, 10))
+        );
+        assert_eq!((saturate_i32(i64::MAX), saturate_u32(-1)), (i32::MAX, 0));
+    }
+
     #[test]
     fn placement_table() {
         let cases: Vec<PlaceCase> = default_cases()
             .into_iter()
             .chain(remembered_cases())
+            .chain(offset_cases())
+            .chain(monitor_cases())
             .collect();
         assert!(
             cases
@@ -522,7 +649,7 @@ mod tests {
         }
         let n = cases.len();
         println!("checked {n} placement cases");
-        assert!(n >= 14, "the table lost cases: {n}");
+        assert_eq!(n, 25, "the table lost cases");
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
