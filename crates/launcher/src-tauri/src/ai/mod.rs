@@ -877,6 +877,7 @@ where
     let clis = cli::Clis {
         found: cli_cfg,
         native: providers.native_cli,
+        refused: &cli::REFUSED_SWITCHES,
     };
     match provider {
         Provider::Gemini => {

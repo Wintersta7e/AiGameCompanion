@@ -7,6 +7,7 @@
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
+use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
@@ -89,6 +90,55 @@ pub(super) struct Clis {
     /// Starts the CLI of a name on the PATH: `native_command`, but for a
     /// test's stand-in.
     pub native: fn(&str) -> std::process::Command,
+    /// What this run's Codex has refused so far: `REFUSED_SWITCHES`, but for
+    /// a test's own.
+    pub refused: &'static RefusedSwitches,
+}
+
+/// What Codex does by itself unless it is told not to, by the setting that
+/// turns it off: open a picture file it picks, draw, start further agents, and
+/// use the user's apps, plugins, hooks and goals. Every request turns all of
+/// them off. An update may drop one of these names, and Codex then refuses to
+/// start; only a name in this list may be left out to get past that.
+const CODEX_SWITCHES: [&str; 8] = [
+    "features.view_image",
+    "features.image_generation",
+    "features.multi_agent",
+    "features.apps",
+    "features.plugins",
+    "features.hooks",
+    "features.goals",
+    AGENTS_SWITCH,
+];
+
+/// The only switch outside `features`.
+const AGENTS_SWITCH: &str = "agents.enabled";
+
+/// The switches Codex refused since the app started.
+pub(super) static REFUSED_SWITCHES: RefusedSwitches = RefusedSwitches::new();
+
+/// Names in `CODEX_SWITCHES` the installed Codex does not know.
+pub(super) struct RefusedSwitches(Mutex<Vec<&'static str>>);
+
+impl RefusedSwitches {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn list(&self) -> Vec<&'static str> {
+        self.0.lock().clone()
+    }
+
+    /// Leave `name` out from now on. False if it already was: two requests
+    /// may meet the same refusal.
+    fn add(&self, name: &'static str) -> bool {
+        let mut names = self.0.lock();
+        let new = !names.contains(&name);
+        if new {
+            names.push(name);
+        }
+        new
+    }
 }
 
 /// Which content the parser decoded from one CLI stdout line.
@@ -822,7 +872,7 @@ fn claude_result_error(frame: &serde_json::Value) -> Option<String> {
 /// keeps its line breaks and blank lines (paragraphs, lists).
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "run_cli takes one parser shape for both CLIs"
+    reason = "run_to_end takes one parser shape for both CLIs"
 )]
 fn parse_codex_line(line: &str) -> Option<Parsed> {
     Some(Parsed::Text(format!("{line}\n")))
@@ -922,44 +972,84 @@ pub(crate) fn sweep_shots(dir: &std::path::Path) -> usize {
     removed
 }
 
-/// Codex's arguments when it runs from the Windows PATH. The prompt goes on
-/// stdin, never as an argument, and the `=` form keeps the image path bound to
-/// its flag. `--ephemeral` keeps the prompt, the history and the screenshot out
-/// of Codex's own session files. `--disable shell_tool` takes away the tool
-/// that runs commands, and `--ignore-user-config` skips the user's Codex
-/// config file (MCP servers, model, effort), so Codex answers with its own
-/// default model.
-fn codex_args(work_dir: &str, image: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-a",
-        "never",
+/// Codex's arguments, the same in both modes but for the image, which the WSL
+/// script adds itself. The prompt goes on stdin, never as an argument, and the
+/// `=` form keeps the image path bound to its flag. `--ephemeral` keeps the
+/// prompt, the history and the screenshot out of Codex's own session files.
+/// `--disable shell_tool` takes away the tool that runs commands, and
+/// `--ignore-user-config` skips the user's Codex config file (MCP servers,
+/// model, effort), so Codex answers with its own default model. That nothing
+/// waits for an approval is said as a setting: `exec` ignores the `-a` flag.
+///
+/// `web_search=disabled` has to be said: without it Codex searches when it
+/// likes. The `CODEX_SWITCHES` follow, without those in `refused`.
+fn codex_args(work_dir: &str, image: Option<&str>, refused: &[&str]) -> Vec<String> {
+    let mut args = [
+        "-c",
+        "approval_policy=never",
         "-s",
         "read-only",
         "--disable",
         "shell_tool",
-        "-C",
-        work_dir,
-        "exec",
-        "--skip-git-repo-check",
-        "--ephemeral",
-        "--ignore-user-config",
+        "-c",
+        "web_search=disabled",
     ]
-    .into_iter()
     .map(str::to_owned)
-    .collect();
+    .to_vec();
+    for name in CODEX_SWITCHES {
+        if !refused.contains(&name) {
+            args.extend(["-c".to_owned(), format!("{name}=false")]);
+        }
+    }
+    args.extend(
+        [
+            "-C",
+            work_dir,
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--ignore-user-config",
+        ]
+        .map(str::to_owned),
+    );
     if let Some(image) = image {
         args.push(format!("--image={image}"));
     }
     args
 }
 
-/// The Codex command `wsl_run_script` runs.
-fn codex_wsl_script(work_dir: &str) -> String {
-    format!(
-        "codex -a never -s read-only --disable shell_tool -C {} exec \
-         --skip-git-repo-check --ephemeral --ignore-user-config",
-        shell_escape(work_dir),
-    )
+/// The Codex command `wsl_run_script` runs: `codex_args`, each one quoted.
+fn codex_wsl_script(work_dir: &str, refused: &[&str]) -> String {
+    format!("codex {}", quoted(&codex_args(work_dir, None, refused)))
+}
+
+/// `args` as part of a shell command line, each one quoted.
+fn quoted(args: &[String]) -> String {
+    let args: Vec<String> = args.iter().map(|arg| shell_escape(arg)).collect();
+    args.join(" ")
+}
+
+/// The switch Codex says it does not know, if it is one that may be left out.
+/// It checks its settings before it reads the prompt, names the first unknown
+/// one and ends. Only that sentence counts: a warning, or the error of a
+/// request that did go out, may name a switch too.
+///
+/// One it says without the name: under `agents` an unknown setting is read as
+/// one of the user's own agents, so a config error there is `AGENTS_SWITCH`.
+fn refused_switch(stderr_tail: &[String]) -> Option<&'static str> {
+    let mut lines = stderr_tail.iter().map(|line| line.trim());
+    if lines
+        .clone()
+        .any(|line| line.starts_with("Error loading config.toml:"))
+        && lines.clone().any(|line| line == "in `agents`")
+    {
+        return Some(AGENTS_SWITCH);
+    }
+    let named = lines.find_map(|line| {
+        let rest = line.strip_prefix("Error: unknown configuration field `")?;
+        rest.split_once('`').map(|(name, _)| name)
+    })?;
+    CODEX_SWITCHES.into_iter().find(|name| *name == named)
 }
 
 /// The script `wsl_bash` runs for one request: `cli`, a command line with
@@ -990,10 +1080,12 @@ fn wsl_run_script(cli: &str, prompt: &str, image: Option<&str>) -> String {
 /// Claude's arguments, the same in both modes. The prompt goes on stdin.
 ///
 /// Sage only wants text back, so the child runs without the user's setup:
-/// `--tools ''` offers no tool, `--safe-mode` skips their CLAUDE.md, plugins,
-/// hooks, skills and MCP servers, `--strict-mcp-config` drops every MCP server
-/// not named here (none is), `--permission-mode dontAsk` denies instead of
-/// asking, and `--no-session-persistence` keeps the conversation off disk.
+/// `--tools ''` offers no built-in tool, `--disallowedTools mcp__*` denies the
+/// tools of any MCP server, which `--tools` does not cover, `--safe-mode` skips
+/// their CLAUDE.md, plugins, hooks, skills and MCP servers,
+/// `--strict-mcp-config` drops every MCP server not named here (none is),
+/// `--permission-mode dontAsk` denies instead of asking, and
+/// `--no-session-persistence` keeps the conversation off disk.
 pub(super) fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
     [
         "-p",
@@ -1005,6 +1097,8 @@ pub(super) fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
         "--include-partial-messages",
         "--tools",
         "",
+        "--disallowedTools",
+        "mcp__*",
         "--no-session-persistence",
         "--safe-mode",
         "--strict-mcp-config",
@@ -1023,11 +1117,7 @@ pub(super) fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
 /// The script `wsl_bash` runs for Claude: `claude_args`, each one quoted, so
 /// the empty `--tools` value stays a literal `''`.
 fn claude_wsl_script(model: &str, system_prompt: &str) -> String {
-    let args: Vec<String> = claude_args(model, system_prompt)
-        .iter()
-        .map(|arg| shell_escape(arg))
-        .collect();
-    format!("claude {}", args.join(" "))
+    format!("claude {}", quoted(&claude_args(model, system_prompt)))
 }
 
 /// Stream a Claude response by spawning the Claude CLI in stream-json mode.
@@ -1052,7 +1142,9 @@ where
     let run = CliRun::plain("Claude", build_claude_input(messages, screenshot));
     if clis.found.claude == CliMode::Wsl {
         let claude = claude_wsl_script(model, system_prompt);
-        return run_in_wsl(&claude, None, files_dir, run, on_chunk, parse_claude_line).await;
+        return run_in_wsl(&claude, None, files_dir, run, on_chunk, parse_claude_line)
+            .await?
+            .outcome("Claude");
     }
     let mut cmd = Command::from((clis.native)("claude"));
     cmd.args(claude_args(model, system_prompt));
@@ -1071,7 +1163,7 @@ async fn run_in_wsl<F, P>(
     mut run: CliRun<'_>,
     on_chunk: F,
     parse_line: P,
-) -> Result<(), String>
+) -> Result<Ended, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
     P: Fn(&str) -> Option<Parsed> + Send + Sync,
@@ -1089,8 +1181,8 @@ where
     let script = wsl_run_script(cli, &prompt.path.to_string_lossy(), image);
     run.script = Some(wsl_stdin(&script));
     run.skip_until = Some(WSL_SENTINEL);
-    let result = run_cli(&mut Command::from(wsl_bash()), run, on_chunk, parse_line).await;
-    // Only now may the file go: the CLI reads it while `run_cli` runs.
+    let result = run_to_end(&mut Command::from(wsl_bash()), run, on_chunk, parse_line).await;
+    // Only now may the file go: the CLI reads it while `run_to_end` runs.
     drop(prompt);
     result
 }
@@ -1102,13 +1194,17 @@ where
 /// timeout, Stop or a newer request. When the file cannot be written (or there
 /// is no folder) the request ends with an error before Codex is spawned. In
 /// WSL the prompt goes through a file in `shots_dir` too (see `run_in_wsl`).
+///
+/// A Codex that refuses one of the `CODEX_SWITCHES` is started again without
+/// it. It had read nothing, so to the user this is still one request, under
+/// the same total time limit and with the same screenshot file.
 pub(super) async fn stream_codex<F>(
     clis: &Clis,
     system_prompt: &str,
     messages: &[ChatMessage],
     shots_dir: Option<&std::path::Path>,
     png: Option<&[u8]>,
-    on_chunk: F,
+    mut on_chunk: F,
 ) -> Result<(), String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
@@ -1125,30 +1221,56 @@ where
         .as_ref()
         .map(|temp| temp.path.to_string_lossy().into_owned());
 
-    let work_dir = clis.found.codex_workdir.as_str();
-    let run = CliRun::plain("Codex", build_codex_input(system_prompt, messages));
-    let result = if clis.found.codex == CliMode::Wsl {
-        let codex = codex_wsl_script(work_dir);
-        run_in_wsl(
-            &codex,
-            image.as_deref(),
-            shots_dir,
-            run,
-            on_chunk,
-            parse_codex_line,
-        )
-        .await
-    } else {
-        let mut cmd = Command::from((clis.native)("codex"));
-        cmd.args(codex_args(work_dir, image.as_deref()));
-        run_cli(&mut cmd, run, on_chunk, parse_codex_line).await
+    let prompt = build_codex_input(system_prompt, messages);
+    let result = loop {
+        let refused = clis.refused.list();
+        let run = CliRun::plain("Codex", prompt.clone());
+        let image = image.as_deref();
+        // Boxed: the future is large.
+        let started = run_codex(clis, &refused, image, shots_dir, run, &mut on_chunk);
+        let ended = match Box::pin(started).await {
+            Ok(ended) => ended,
+            Err(message) => break Err(message),
+        };
+        // Only a switch that was sent can be left out, so this ends.
+        let Some(name) = ended
+            .refused_switch()
+            .filter(|name| !refused.contains(name))
+        else {
+            break ended.outcome("Codex");
+        };
+        if clis.refused.add(name) {
+            tracing::warn!("Codex does not know the setting {name}; leaving it out from now on");
+        }
     };
-    // Only now may the file go: Codex reads it while `run_cli` runs.
+    // Only now may the file go: Codex reads it while it runs.
     drop(temp_shot);
     result
 }
 
-/// One CLI request as `run_cli` drives it.
+/// Start Codex once, without the switches in `refused`, and read it to its end.
+async fn run_codex<F>(
+    clis: &Clis,
+    refused: &[&str],
+    image: Option<&str>,
+    files_dir: Option<&std::path::Path>,
+    run: CliRun<'_>,
+    on_chunk: F,
+) -> Result<Ended, String>
+where
+    F: FnMut(String) -> Result<(), String> + Send,
+{
+    let work_dir = clis.found.codex_workdir.as_str();
+    if clis.found.codex == CliMode::Wsl {
+        let codex = codex_wsl_script(work_dir, refused);
+        return run_in_wsl(&codex, image, files_dir, run, on_chunk, parse_codex_line).await;
+    }
+    let mut cmd = Command::from((clis.native)("codex"));
+    cmd.args(codex_args(work_dir, image, refused));
+    run_to_end(&mut cmd, run, on_chunk, parse_codex_line).await
+}
+
+/// One CLI request as `run_to_end` drives it.
 struct CliRun<'a> {
     /// The CLI's name in messages and the log.
     label: &'a str,
@@ -1177,18 +1299,67 @@ impl<'a> CliRun<'a> {
     }
 }
 
+/// How a CLI ended, once its output was read to the end.
+struct Ended {
+    status: std::io::Result<std::process::ExitStatus>,
+    /// Whether any answer text arrived.
+    emitted: bool,
+    stderr_tail: Vec<String>,
+    stderr_lines: usize,
+}
+
+impl Ended {
+    /// The request's result, for the CLI `label`.
+    fn outcome(self, label: &str) -> Result<(), String> {
+        request_outcome(
+            label,
+            self.status,
+            self.emitted,
+            &self.stderr_tail,
+            self.stderr_lines,
+        )
+    }
+
+    /// The switch Codex refused to start with; none once it gave any output.
+    fn refused_switch(&self) -> Option<&'static str> {
+        let failed = self.status.as_ref().is_ok_and(|status| !status.success());
+        if failed && !self.emitted {
+            refused_switch(&self.stderr_tail)
+        } else {
+            None
+        }
+    }
+}
+
+/// `run_to_end`, then the request's result.
+async fn run_cli<F, P>(
+    cmd: &mut Command,
+    run: CliRun<'_>,
+    on_chunk: F,
+    parse_line: P,
+) -> Result<(), String>
+where
+    F: FnMut(String) -> Result<(), String> + Send,
+    P: Fn(&str) -> Option<Parsed> + Send + Sync,
+{
+    let label = run.label;
+    run_to_end(cmd, run, on_chunk, parse_line)
+        .await?
+        .outcome(label)
+}
+
 /// Spawn a CLI child, write `input` to stdin, and stream parsed stdout lines to
 /// `on_chunk`. stdin/stdout/stderr are driven concurrently in this one future so
 /// that aborting the owning task drops the child; `kill_on_drop` then terminates
 /// it, and on Windows its job ends every process it started. Note: in WSL mode
 /// the direct child is `wsl.exe`, so this ends the relay but may orphan the
 /// in-distro CLI process (a known limitation, same as before).
-async fn run_cli<F, P>(
+async fn run_to_end<F, P>(
     cmd: &mut Command,
     run: CliRun<'_>,
     mut on_chunk: F,
     parse_line: P,
-) -> Result<(), String>
+) -> Result<Ended, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
     P: Fn(&str) -> Option<Parsed> + Send + Sync,
@@ -1283,9 +1454,12 @@ where
     // Stdout reaching EOF is NOT success. Without this, a CLI that fails before
     // printing anything -- not logged in, binary missing, WSL distro down --
     // reached the user as a completed, empty answer with no error at all.
-    let status = child.wait().await;
-    drop(child);
-    request_outcome(label, status, emitted, &stderr_tail, stderr_lines)
+    Ok(Ended {
+        status: child.wait().await,
+        emitted,
+        stderr_tail,
+        stderr_lines,
+    })
 }
 
 /// Pipe all three streams of `cmd` and tie its child to this process: dropped
@@ -1894,6 +2068,11 @@ pub(super) mod tests {
         (guard, root)
     }
 
+    /// A memory of refused switches no other test shares.
+    fn no_refusals() -> &'static RefusedSwitches {
+        Box::leak(Box::new(RefusedSwitches::new()))
+    }
+
     /// A fake `codex` that keeps what it reads on stdin in `~/capture`, then answers.
     #[cfg(unix)]
     const CAPTURING_CODEX: (&str, &str) = ("codex", "cat > \"$HOME/capture\"\necho 'The answer.'");
@@ -1908,6 +2087,7 @@ pub(super) mod tests {
                 codex_workdir: "/work".to_owned(),
             },
             native: native_command,
+            refused: no_refusals(),
         };
         let messages = [msg("user", "QUESTION-TEXT")];
         let mut chunks = Vec::new();
@@ -2117,7 +2297,8 @@ pub(super) mod tests {
             },
             parse_codex_line,
         )
-        .await;
+        .await
+        .and_then(|ended| ended.outcome("Test"));
         let left = std::fs::read_dir(&dir).unwrap().count();
         std::fs::remove_dir_all(&dir).unwrap();
         println!("{result:?} {chunks:?}, {left} file(s) left");
@@ -2651,16 +2832,34 @@ pub(super) mod tests {
 
     #[test]
     fn codex_args_add_one_image_token() {
-        let plain = codex_args("W", None);
+        let plain = codex_args("W", None, &[]);
         assert_eq!(
             plain,
             [
-                "-a",
-                "never",
+                "-c",
+                "approval_policy=never",
                 "-s",
                 "read-only",
                 "--disable",
                 "shell_tool",
+                "-c",
+                "web_search=disabled",
+                "-c",
+                "features.view_image=false",
+                "-c",
+                "features.image_generation=false",
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                "features.apps=false",
+                "-c",
+                "features.plugins=false",
+                "-c",
+                "features.hooks=false",
+                "-c",
+                "features.goals=false",
+                "-c",
+                "agents.enabled=false",
                 "-C",
                 "W",
                 "exec",
@@ -2671,7 +2870,7 @@ pub(super) mod tests {
         );
         assert!(plain.iter().all(|arg| !arg.contains("--image")));
 
-        let with_image = codex_args("W", Some(r"C:\shots\a b.png"));
+        let with_image = codex_args("W", Some(r"C:\shots\a b.png"), &[]);
         let (last, before) = with_image.split_last().unwrap();
         assert_eq!(before, plain.as_slice());
         assert_eq!(last, r"--image=C:\shots\a b.png");
@@ -2687,8 +2886,10 @@ pub(super) mod tests {
     #[test]
     fn codex_wsl_script_hands_the_image_over() {
         assert_eq!(
-            codex_wsl_script("/srv/work dir"),
-            "codex -a never -s read-only --disable shell_tool -C '/srv/work dir' exec --skip-git-repo-check --ephemeral --ignore-user-config"
+            codex_wsl_script("/srv/work dir", &CODEX_SWITCHES),
+            "codex '-c' 'approval_policy=never' '-s' 'read-only' \
+             '--disable' 'shell_tool' '-c' 'web_search=disabled' \
+             '-C' '/srv/work dir' 'exec' '--skip-git-repo-check' '--ephemeral' '--ignore-user-config'"
         );
 
         let prompt = r"C:\files\aigc-prompt-1.txt";
@@ -2717,7 +2918,7 @@ pub(super) mod tests {
     #[test]
     fn codex_runs_ephemeral() {
         for image in [None, Some(r"C:\shots\a b.png")] {
-            let args = codex_args("W", image);
+            let args = codex_args("W", image, &[]);
             println!("{args:?}");
             assert_eq!(
                 args.iter().filter(|arg| *arg == "--ephemeral").count(),
@@ -2734,11 +2935,11 @@ pub(super) mod tests {
                 "{args:?}"
             );
 
-            let script = wsl_run_script(&codex_wsl_script("/srv/work dir"), "P", image);
+            let script = wsl_run_script(&codex_wsl_script("/srv/work dir", &[]), "P", image);
             println!("{script}");
             assert_eq!(script.matches("--ephemeral").count(), 1, "{script}");
             assert!(
-                script.contains("--skip-git-repo-check --ephemeral"),
+                script.contains("'--skip-git-repo-check' '--ephemeral'"),
                 "{script}"
             );
         }
@@ -2772,6 +2973,7 @@ pub(super) mod tests {
         }
         assert_eq!(after("--permission-mode"), Some("dontAsk"));
         assert_eq!(after("--tools"), Some(""));
+        assert_eq!(after("--disallowedTools"), Some("mcp__*"));
         assert_eq!(after("--model"), Some("claude-haiku-4-5"));
         assert_eq!(after("--system-prompt"), Some(prompt));
 
@@ -2783,6 +2985,7 @@ pub(super) mod tests {
             "'--strict-mcp-config'",
             "'--permission-mode' 'dontAsk'",
             "'--tools' ''",
+            "'--disallowedTools' 'mcp__*'",
             "'--no-session-persistence'",
         ] {
             assert_eq!(script.matches(flag).count(), 1, "{flag} in {script}");
@@ -2793,7 +2996,7 @@ pub(super) mod tests {
     #[test]
     fn codex_children_are_locked_down() {
         for image in [None, Some(r"C:\shots\a b.png")] {
-            let args = codex_args("W", image);
+            let args = codex_args("W", image, &[]);
             println!("{args:?}");
             let exec = positions(&args, "exec");
             assert_eq!(exec.len(), 1, "{args:?}");
@@ -2808,12 +3011,12 @@ pub(super) mod tests {
             assert_eq!(ignore.len(), 1, "{args:?}");
             assert!(ignore[0] > exec[0], "--ignore-user-config must follow exec");
 
-            let script = wsl_run_script(&codex_wsl_script("/srv/work dir"), "P", image);
+            let script = wsl_run_script(&codex_wsl_script("/srv/work dir", &[]), "P", image);
             println!("{script}");
-            assert_eq!(script.matches(" exec ").count(), 1, "{script}");
-            let (before, after) = script.split_once(" exec ").unwrap();
+            assert_eq!(script.matches(" 'exec' ").count(), 1, "{script}");
+            let (before, after) = script.split_once(" 'exec' ").unwrap();
             assert_eq!(
-                before.matches("--disable shell_tool").count(),
+                before.matches("'--disable' 'shell_tool'").count(),
                 1,
                 "{script}"
             );
@@ -2821,6 +3024,445 @@ pub(super) mod tests {
             assert_eq!(after.matches("--ignore-user-config").count(), 1, "{script}");
             assert!(!before.contains("--ignore-user-config"), "{script}");
         }
+    }
+
+    /// Nobody asked for a search, so none may be sent: Codex searches unless it
+    /// is told not to, and Claude has no tool to search with.
+    #[test]
+    fn no_request_searches_unasked() {
+        let codex = codex_args("W", None, &[]);
+        let script = codex_wsl_script("W", &[]);
+        let claude = claude_args(DEFAULT_CLAUDE_MODEL, "P");
+        let claude_script = claude_wsl_script(DEFAULT_CLAUDE_MODEL, "P");
+        println!("{codex:?}\n{script}\n{claude:?}\n{claude_script}");
+        let at = positions(&codex, "web_search=disabled");
+        assert_eq!(at.len(), 1);
+        assert_eq!(codex.get(at[0] - 1).map(String::as_str), Some("-c"));
+        assert!(at[0] < positions(&codex, "exec")[0]);
+        assert_eq!(script.matches("'-c' 'web_search=disabled'").count(), 1);
+        for line in [
+            codex.join(" "),
+            script.clone(),
+            claude.join(" "),
+            claude_script,
+        ] {
+            for word in ["live", "cached", "--search", "WebSearch", "WebFetch"] {
+                assert!(!line.contains(word), "{word} in {line}");
+            }
+        }
+        // The same words in both modes: none needs an escape here.
+        assert_eq!(
+            script.replace('\'', ""),
+            format!("codex {}", codex.join(" "))
+        );
+    }
+
+    /// Only Codex's refusal of a switch that may be left out names one: not a
+    /// warning about it, another error, or a setting that must stay.
+    #[test]
+    fn only_a_refusal_names_a_switch() {
+        let refusal = |name: &str| {
+            format!(
+                "Error: unknown configuration field `{name}` for -c/--config. \
+                 Use a dedicated flag."
+            )
+        };
+        for name in CODEX_SWITCHES {
+            let tail = ["WARNING: proceeding".to_owned(), refusal(name)];
+            assert_eq!(refused_switch(&tail), Some(name));
+        }
+        for line in [
+            refusal("web_search"),
+            refusal("features.shell_tool"),
+            refusal("features.invented"),
+            refusal("features.hooks.more"),
+            "Warning: -c/--config for agents.enabled is deprecated.".to_owned(),
+            "ERROR: unexpected status 401 Unauthorized, features.hooks".to_owned(),
+            "Error: unknown configuration field `features.hooks".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(refused_switch(std::slice::from_ref(&line)), None, "{line}");
+        }
+    }
+
+    /// What a Codex that no longer knows `agents.enabled` says: it takes the
+    /// name for one of the user's agents and never repeats it.
+    const UNNAMED_REFUSAL: &str = "Error loading config.toml: invalid type: boolean `false`, \
+        expected struct AgentRoleToml\nin `agents`";
+
+    /// That error stands for the one switch under `agents`, and only whole.
+    #[test]
+    fn a_config_error_in_agents_is_a_refusal_of_that_switch() {
+        let tail = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            refused_switch(&tail(UNNAMED_REFUSAL)),
+            Some("agents.enabled")
+        );
+        for text in [
+            "Error loading config.toml: invalid type: boolean `false`",
+            "in `agents`",
+            "Error loading config.toml: invalid type: boolean `false`\nin `features`",
+            "Error loading config.toml: invalid type: boolean `false`\nin `agents.reviewer`",
+            "Error loading rules:\nin `agents`",
+        ] {
+            assert_eq!(refused_switch(&tail(text)), None, "{text}");
+        }
+    }
+
+    /// The request goes out again without it, and keeps the other seven.
+    #[tokio::test]
+    async fn a_config_error_in_agents_does_not_cost_the_answer() {
+        for mode in BOTH_MODES {
+            let codex = Picky {
+                refuses: vec![("agents.enabled", UNNAMED_REFUSAL.to_owned())],
+                first: None,
+            };
+            let run = PickyRun::new("agents", mode, &codex);
+            let (result, shown) = run.ask().await;
+            assert_eq!(result, Ok(()), "{mode:?}");
+            assert_eq!(shown.trim(), "Go north.", "{mode:?}");
+            let (_, others) = CODEX_SWITCHES.split_last().unwrap();
+            assert_eq!(
+                run.starts(),
+                [CODEX_SWITCHES.to_vec(), others.to_vec()],
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_switch_is_kept_once() {
+        let refused = no_refusals();
+        assert!(refused.add("features.hooks"));
+        assert!(!refused.add("features.hooks"), "told twice");
+        assert_eq!(refused.list(), ["features.hooks"]);
+    }
+
+    thread_local! {
+        /// The stand-in Codex `picky_native` runs on this test's thread.
+        static PICKY: std::cell::RefCell<std::path::PathBuf> = std::cell::RefCell::default();
+    }
+
+    fn picky_native(name: &str) -> std::process::Command {
+        assert_eq!(name, "codex");
+        let file = PICKY.with_borrow(Clone::clone);
+        // Run by `sh`, not executed itself: see `install_fake_wsl`.
+        if cfg!(windows) {
+            return std::process::Command::new(file);
+        }
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg(file);
+        cmd
+    }
+
+    /// What a stand-in Codex does: it ends with the error `says` when its
+    /// arguments hold `when`, for the first such pair, else answers.
+    struct Picky {
+        refuses: Vec<(&'static str, String)>,
+        /// Prints this before it looks at its arguments.
+        first: Option<&'static str>,
+    }
+
+    impl Picky {
+        fn refusing(names: &[&'static str]) -> Self {
+            let says =
+                |name| format!("Error: unknown configuration field `{name}` for -c/--config.");
+            Self {
+                refuses: names.iter().map(|name| (*name, says(*name))).collect(),
+                first: None,
+            }
+        }
+
+        /// The stand-in as a `sh` script. It wants the screenshot to exist and
+        /// the question on stdin.
+        fn unix(&self, starts: &str) -> String {
+            use std::fmt::Write as _;
+            let mut body = format!("printf '%s\\n' \"$*\" >> '{starts}'\n");
+            if let Some(text) = self.first {
+                writeln!(body, "echo '{text}'").unwrap();
+            }
+            for (when, says) in &self.refuses {
+                writeln!(
+                    body,
+                    "case \"$*\" in *'{when}'*) printf '%s\\n' '{says}' >&2; exit 1;; esac"
+                )
+                .unwrap();
+            }
+            body + "for last; do :; done\n[ -f \"${last#--image=}\" ] || exit 4\n\
+                    grep -q QUESTION-TEXT || exit 3\necho 'Go north.'\n"
+        }
+
+        /// The stand-in as a batch file. `args` puts its arguments on a pipe or
+        /// in a file; `answer` ends it.
+        fn windows(&self, args: &str, starts: &str, answer: &str) -> String {
+            use std::fmt::Write as _;
+            let mut body = format!("{args}>>\"{starts}\"\r\n");
+            if let Some(text) = self.first {
+                write!(body, "echo {text}\r\n").unwrap();
+            }
+            for (when, says) in &self.refuses {
+                let says = says.replace('\n', "& >&2 echo ");
+                write!(
+                    body,
+                    "{args}|findstr /c:\"{when}\" >nul && (>&2 echo {says}& exit /b 1)\r\n"
+                )
+                .unwrap();
+            }
+            body + answer
+        }
+    }
+
+    /// A request to a stand-in Codex on the PATH or in WSL, and what it left.
+    struct PickyRun {
+        wsl: Option<FakeWslGuard>,
+        root: std::path::PathBuf,
+        clis: Clis,
+    }
+
+    impl PickyRun {
+        fn new(name: &str, mode: CliMode, codex: &Picky) -> Self {
+            let name = format!("picky-{name}-{mode:?}");
+            let (wsl, root) = if mode == CliMode::Wsl {
+                Self::in_wsl(&name, codex)
+            } else {
+                let root = fresh_dir(&name);
+                let starts = root.join("starts").display().to_string();
+                let (file, body) = if cfg!(windows) {
+                    let answer = "findstr QUESTION-TEXT >nul || exit /b 3\r\necho Go north.\r\n";
+                    let body = codex.windows("echo %*", &starts, answer);
+                    ("codex.cmd", format!("@echo off\r\n{body}"))
+                } else {
+                    ("codex", codex.unix(&starts))
+                };
+                std::fs::write(root.join(file), body).unwrap();
+                std::fs::create_dir(root.join("files")).unwrap();
+                PICKY.set(root.join(file));
+                (None, root)
+            };
+            let clis = Clis {
+                found: CliConfig {
+                    claude: CliMode::Unavailable,
+                    codex: mode,
+                    codex_workdir: "work".to_owned(),
+                },
+                native: picky_native,
+                refused: no_refusals(),
+            };
+            Self { wsl, root, clis }
+        }
+
+        /// On Unix the script runs in a real `bash`; on Windows the fake looks
+        /// for the arguments in the script it is given.
+        #[cfg(unix)]
+        fn in_wsl(name: &str, codex: &Picky) -> (Option<FakeWslGuard>, std::path::PathBuf) {
+            let starts = std::env::temp_dir()
+                .join(format!("aigc-test-fake-wsl-{name}-{}", std::process::id()))
+                .join("starts");
+            let body = codex.unix(&starts.display().to_string());
+            let (fake, root) = install_profiled_wsl(name, "", &[("codex", &body)]);
+            (Some(fake), root)
+        }
+
+        #[cfg(windows)]
+        fn in_wsl(name: &str, codex: &Picky) -> (Option<FakeWslGuard>, std::path::PathBuf) {
+            let root = std::env::temp_dir()
+                .join(format!("aigc-test-fake-wsl-{name}-{}", std::process::id()));
+            let script = root.join("script").display().to_string();
+            let starts = root.join("starts").display().to_string();
+            let body = codex.windows(&format!("type \"{script}\""), &starts, "echo Go north.");
+            let fake = install_fake_wsl(
+                name,
+                "",
+                &format!(
+                    "findstr . >\"{script}\"\r\necho {WSL_SENTINEL}\r\n>&2 echo {WSL_SENTINEL}\r\n{body}"
+                ),
+            );
+            std::fs::create_dir(root.join("files")).unwrap();
+            (Some(fake), root)
+        }
+
+        /// Ask one question with a screenshot; returns the result and the text
+        /// shown, once no file is left of it.
+        async fn ask(&self) -> (Result<(), String>, String) {
+            let mut shown = String::new();
+            let files = self.root.join("files");
+            let result = stream_codex(
+                &self.clis,
+                "SYSTEM-TEXT",
+                &[msg("user", "QUESTION-TEXT")],
+                Some(&files),
+                Some(b"PNG"),
+                |text| {
+                    shown.push_str(&text);
+                    Ok(())
+                },
+            )
+            .await;
+            println!("{result:?} {shown:?}");
+            assert_eq!(
+                std::fs::read_dir(files).unwrap().count(),
+                0,
+                "a file is left"
+            );
+            (result, shown)
+        }
+
+        /// The settings each start got turned off, one list per start.
+        fn starts(&self) -> Vec<Vec<&'static str>> {
+            let starts = std::fs::read_to_string(self.root.join("starts")).unwrap();
+            println!("{starts}");
+            starts
+                .lines()
+                .map(|line| {
+                    for kept in ["web_search=disabled", "shell_tool", "--image="] {
+                        assert!(line.contains(kept), "no {kept} in {line}");
+                    }
+                    CODEX_SWITCHES
+                        .into_iter()
+                        .filter(|name| line.contains(&format!("{name}=false")))
+                        .collect()
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for PickyRun {
+        fn drop(&mut self) {
+            // The WSL guard deletes its own folder.
+            if self.wsl.is_none() {
+                crate::util::log_if_err(
+                    "remove the test's Codex",
+                    std::fs::remove_dir_all(&self.root),
+                );
+            }
+        }
+    }
+
+    const BOTH_MODES: [CliMode; 2] = [CliMode::Native, CliMode::Wsl];
+
+    /// An update that drops two switches costs two unseen starts, once: the
+    /// question is answered, and the next one is not refused again.
+    #[tokio::test]
+    async fn a_refused_switch_does_not_cost_the_answer() {
+        for mode in BOTH_MODES {
+            let codex = Picky::refusing(&["features.hooks", "features.goals"]);
+            let run = PickyRun::new("two", mode, &codex);
+            for _ in 0..2 {
+                let (result, shown) = run.ask().await;
+                assert_eq!(result, Ok(()), "{mode:?}");
+                assert_eq!(shown.trim(), "Go north.", "{mode:?}");
+            }
+            let without = |gone: &[&str]| {
+                let mut names = CODEX_SWITCHES.to_vec();
+                names.retain(|name| !gone.contains(name));
+                names
+            };
+            let both = without(&["features.hooks", "features.goals"]);
+            assert_eq!(both.len(), 6);
+            assert_eq!(
+                run.starts(),
+                [
+                    without(&[]),
+                    without(&["features.hooks"]),
+                    both.clone(),
+                    both
+                ],
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// A Codex that knows none of the switches is started nine times and still
+    /// told not to search or run commands (`starts` checks every line).
+    #[tokio::test]
+    async fn every_switch_can_be_refused_but_not_the_search_one() {
+        for mode in BOTH_MODES {
+            let run = PickyRun::new("all", mode, &Picky::refusing(&CODEX_SWITCHES));
+            let (result, shown) = run.ask().await;
+            assert_eq!(result, Ok(()), "{mode:?}");
+            assert_eq!(shown.trim(), "Go north.", "{mode:?}");
+            let sent: Vec<usize> = run.starts().iter().map(Vec::len).collect();
+            assert_eq!(sent, [8, 7, 6, 5, 4, 3, 2, 1, 0], "{mode:?}");
+        }
+    }
+
+    /// A refusal that is not of a switch, or that comes after output, is the
+    /// error the user sees; Codex is not started again and forgets nothing.
+    #[tokio::test]
+    async fn any_other_refusal_is_shown_and_starts_nothing_again() {
+        let picky = |when, says: &str, first| Picky {
+            refuses: vec![(when, says.to_owned())],
+            first,
+        };
+        let unknown =
+            |name| format!("Error: unknown configuration field `{name}` for -c/--config.");
+        let shell = "Error: Unknown feature flag: shell_tool";
+        for mode in BOTH_MODES {
+            for (label, codex, shown) in [
+                ("search", Picky::refusing(&["web_search"]), ""),
+                ("shell", picky("shell_tool", shell, None), ""),
+                (
+                    "unlisted",
+                    picky("exec", &unknown("features.invented"), None),
+                    "",
+                ),
+                (
+                    "late",
+                    picky("exec", &unknown("features.hooks"), Some("Go no")),
+                    "Go no",
+                ),
+            ] {
+                let says = codex.refuses[0].1.clone();
+                let run = PickyRun::new(label, mode, &codex);
+                let (result, text) = run.ask().await;
+                assert_eq!(result, Err(format!("Codex CLI failed: {says}")), "{label}");
+                assert_eq!(text.trim(), shown, "{label} {mode:?}");
+                assert_eq!(run.starts(), [CODEX_SWITCHES.to_vec()], "{label} {mode:?}");
+                assert!(run.clis.refused.list().is_empty(), "{label} {mode:?}");
+            }
+        }
+    }
+
+    /// Stop, or the total time limit, may come while Codex runs for the second
+    /// time: dropping the request ends that process and deletes its files.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_dropped_after_a_refusal_leaves_nothing() {
+        let run = PickyRun::new(
+            "drop",
+            CliMode::Native,
+            &Picky::refusing(&["features.hooks"]),
+        );
+        let pid_file = run.root.join("pid");
+        let codex = run.root.join("codex");
+        let body = std::fs::read_to_string(&codex).unwrap();
+        let hang = format!("echo $$ > '{}'; exec sleep 60\n", pid_file.display());
+        std::fs::write(&codex, body.replace("echo 'Go north.'\n", &hang)).unwrap();
+        let files = run.root.join("files");
+        let started = async {
+            loop {
+                let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+                if pid.ends_with('\n') {
+                    break pid.trim().to_owned();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let pid = tokio::select! {
+            (result, _) = run.ask() => panic!("the request ended: {result:?}"),
+            pid = tokio::time::timeout(std::time::Duration::from_secs(30), started) => pid.unwrap(),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runs(&pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!runs(&pid), "Codex outlived its request");
+        assert_eq!(run.starts().len(), 2);
+        assert_eq!(
+            std::fs::read_dir(files).unwrap().count(),
+            0,
+            "a file is left"
+        );
     }
 
     // ---------------- run_cli line handling ----------------
