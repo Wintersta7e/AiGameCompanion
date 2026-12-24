@@ -67,6 +67,21 @@ If you ask how to get further in a game, Sage first gives a small hint. Use
 controls or item effects, are answered directly. The **Hints first**
 button turns this on or off.
 
+### Web search
+
+With Claude or OpenAI, Sage can search the web, for example for a recent change
+to a game. The **Search** button turns this on or off. It is off until you turn
+it on, and the app remembers your choice.
+
+With **Search** on, the model decides for each question whether it needs a
+search. Below the answer you see what it searched for and the pages it was
+given. Click a page to open it in your browser. The panel also says so if Sage
+did not search, if a search failed or if it named no pages.
+
+![An answer in the panel with the search and two sources below it](screenshots/search.png)
+
+[Privacy](#privacy) says what a search sends.
+
 ### Linking a window
 
 The panel works only with a window that is linked:
@@ -122,11 +137,13 @@ is updated. Games you already have in the list stay there with their play time.
 
 You need one of these. You can set up several and switch between them in the panel.
 
-| Provider | What you need                                                                                                  | Used for             |
-| -------- | -------------------------------------------------------------------------------------------------------------- | -------------------- |
-| Gemini   | An API key from [Google AI Studio](https://aistudio.google.com/apikey). Google offers a free tier with limits. | Chat and translation |
-| Claude   | The [Claude Code](https://code.claude.com/docs/en/overview) command line tool, installed and signed in         | Chat                 |
-| OpenAI   | The [Codex](https://developers.openai.com/codex/cli) command line tool, installed and signed in                | Chat                 |
+| Provider | What you need                                                                                                  | Used for                            |
+| -------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Gemini   | An API key from [Google AI Studio](https://aistudio.google.com/apikey). Google offers a free tier with limits. | Chat and translation, no web search |
+| Claude   | The [Claude Code](https://code.claude.com/docs/en/overview) command line tool, installed and signed in         | Chat and web search                 |
+| OpenAI   | The [Codex](https://developers.openai.com/codex/cli) command line tool, installed and signed in                | Chat and web search                 |
+
+The app talks to OpenAI only through the Codex command line tool.
 
 The app looks for the command line tools in Windows first and then in WSL. After
 installing one, click **Re-check CLIs** in Settings.
@@ -154,6 +171,9 @@ sequenceDiagram
     end
     You->>Sage: Press Enter
     Sage->>AI: Send the question and the screenshot
+    opt With Search on
+        AI->>AI: Search the web, if the model asks for it
+    end
     AI-->>Sage: Answer
     Sage-->>You: Show the answer
     Note over Sage: Save the chat text on this PC
@@ -198,11 +218,18 @@ game in your library, the file name and product name of its program are sent
 instead. All of this goes to the provider you chose, whose own terms and privacy
 rules apply.
 
+**What a web search sends.** Only when **Search** is on. The model writes the
+searches from your question, the game's name, earlier messages and the
+screenshot. They go to the search service of your provider. With some models,
+that service also gets parts of the chat itself. A search that was sent cannot
+be taken back, even if you stop the answer.
+
 **What is stored on your PC.**
 
-- Chat text, separately for each game, for up to about two years. Screenshots are
-  not part of saved chats. **New chat** deletes the chat of the current game. In
-  Settings you can turn saving off or delete all chats.
+- Chat text, separately for each game, for up to about two years. The searches and
+  page links of an answer are saved with it. Screenshots are not part of saved
+  chats. **New chat** deletes the chat of the current game. In Settings you can
+  turn saving off or delete all chats.
 - Your Gemini key, in the Windows Credential Manager. If you still have a key in a
   `config.toml` file from an older version, it is stored there as plain text. Enter
   it in Settings and delete it from the file.
@@ -221,8 +248,11 @@ user account and collects no usage data.
   **Link**.
 - Epic games have only been tested with made-up data so far.
 - Translation works only with Gemini, and only into English.
-- Gemini answers without searching the web, so it may not know recent game
-  updates. AI answers can be wrong.
+- Web search works only with Claude and OpenAI. Gemini answers without it, so it
+  may not know recent game updates.
+- With OpenAI, a search uses pages OpenAI has stored earlier. Very new pages can
+  be missing.
+- AI answers can be wrong, also after a web search.
 - The app is not made for competitive games with anti-cheat software. Check the
   rules of your game before you use it there.
 

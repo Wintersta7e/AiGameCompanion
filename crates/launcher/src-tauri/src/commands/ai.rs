@@ -223,7 +223,7 @@ mod tests {
         }
     }
 
-    /// The pages get what the app holds, their hints switch is stored, and Stop
+    /// The pages get what the app holds, the panel's switches are stored, and Stop
     /// ends the request that runs.
     #[test]
     fn the_small_commands_reach_the_app_state() {
@@ -252,8 +252,10 @@ mod tests {
         assert_eq!(settings::hotkey_status(app.state()), taken);
 
         settings::set_hints_first(false, app.state()).unwrap();
+        settings::set_web_search(true, app.state()).unwrap();
         let next_start = AppState::load(path);
         assert!(!next_start.launcher.lock().settings.hints_first);
+        assert!(next_start.launcher.lock().settings.web_search);
         std::fs::remove_dir_all(&dir).unwrap();
 
         let (alive, ended) = std::sync::mpsc::channel::<()>();

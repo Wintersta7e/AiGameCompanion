@@ -297,6 +297,7 @@ fn main() {
             commands::settings::open_url,
             commands::settings::open_config_folder,
             commands::settings::set_hints_first,
+            commands::settings::set_web_search,
             commands::ai::ask_sage,
             commands::ai::cancel_sage,
             commands::ai::available_providers,

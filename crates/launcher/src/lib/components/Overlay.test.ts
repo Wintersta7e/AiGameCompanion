@@ -36,6 +36,9 @@ const backend: {
   failing: Set<string>;
   chatView: Record<string, unknown>;
   claude: boolean;
+  canSearch: string[];
+  webSearch: boolean;
+  refusal: string | null;
 } = {
   // Why the next `clear_chat` is refused; null to clear the chat.
   clearRefusal: null,
@@ -45,6 +48,11 @@ const backend: {
   chatView: { displayGeneration: 1, exchanges: [], save: { state: 'on' }, notice: null },
   // Whether the Claude CLI is found.
   claude: true,
+  // Who can search the web, and whether the user had it on when the app last ran.
+  canSearch: ['claude'],
+  webSearch: false,
+  // Why the next `ask_sage` is refused: told on the channel, and nothing starts.
+  refusal: null,
 };
 // Each translation request's shot and its reply, held until the test answers.
 const translations: {
@@ -52,10 +60,47 @@ const translations: {
   answer: (text: string, cutShort?: string) => void;
 }[] = [];
 
+// Not the shipped sentence: the page shows what the backend says.
+const CANNOT_SEARCH = 'This one cannot search.';
+
+const startAnswer = (args: Record<string, unknown>) => {
+  const channel = args['channel'] as Channel<Record<string, unknown>>;
+  // Every event of a request carries the chat generation it was admitted under.
+  const head = {
+    requestId: args['requestId'],
+    conversationId: args['conversationId'],
+    displayGeneration: backend.chatView['displayGeneration'],
+  };
+  const send = (event: Record<string, unknown>) => {
+    channel.onmessage({ ...head, ...event });
+  };
+  asked.push({
+    question: String(args['question']),
+    args,
+    send,
+    finish: () => {
+      send({ kind: 'done' });
+    },
+  });
+  if (backend.refusal !== null) {
+    send({ kind: 'error', message: backend.refusal });
+    return false;
+  }
+  return true;
+};
+
+// The commands that answer nothing.
+const QUIET = /^(?:drop_shot|cancel_sage|set_|open_)/u;
+
 const answer: CommandHandler = (cmd, args) => {
   switch (cmd) {
     case 'get_settings':
-      return { active_provider: 'gemini', hints_first: false, save_chats: true };
+      return {
+        active_provider: 'gemini',
+        hints_first: false,
+        web_search: backend.webSearch,
+        save_chats: true,
+      };
     case 'available_providers':
       return {
         gemini: true,
@@ -64,30 +109,13 @@ const answer: CommandHandler = (cmd, args) => {
         gemini_model: 'm',
         claude_model: '',
         openai_model: '',
+        can_search: backend.canSearch,
+        cannot_search: CANNOT_SEARCH,
       };
     case 'load_chat':
       return backend.chatView;
-    case 'ask_sage': {
-      const channel = args['channel'] as Channel<Record<string, unknown>>;
-      // Every event of a request carries the chat generation it was admitted under.
-      const head = {
-        requestId: args['requestId'],
-        conversationId: args['conversationId'],
-        displayGeneration: backend.chatView['displayGeneration'],
-      };
-      const send = (event: Record<string, unknown>) => {
-        channel.onmessage({ ...head, ...event });
-      };
-      asked.push({
-        question: String(args['question']),
-        args,
-        send,
-        finish: () => {
-          send({ kind: 'done' });
-        },
-      });
-      return true;
-    }
+    case 'ask_sage':
+      return startAnswer(args);
     case 'shot_png':
       return new ArrayBuffer(4);
     case 'take_shot':
@@ -102,11 +130,6 @@ const answer: CommandHandler = (cmd, args) => {
         exchanges: [],
       };
       return backend.chatView;
-    case 'drop_shot':
-    case 'cancel_sage':
-    case 'set_active_provider':
-    case 'set_hints_first':
-      return null;
     case 'translate_screen':
       return new Promise((resolve) => {
         translations.push({
@@ -117,7 +140,7 @@ const answer: CommandHandler = (cmd, args) => {
         });
       });
     default:
-      return Promise.reject(new Error(`no mock for ${cmd}`));
+      return QUIET.test(cmd) ? null : Promise.reject(new Error(`no mock for ${cmd}`));
   }
 };
 answerCommands((cmd, args) => {
@@ -728,4 +751,453 @@ void test('Overlay: the footer names a receiver only while Enter can send to one
   const name = overlay.target.querySelector<HTMLElement>('.prov-name');
   assert.match(name?.textContent ?? '', /^Claude \S+ not available$/u);
   assert.equal(name?.title, name?.textContent);
+});
+
+const pickProvider = async (name: string) => {
+  await click(overlay.target.querySelector<HTMLButtonElement>('.provider-pill') ?? undefined);
+  await click(
+    [...overlay.target.querySelectorAll<HTMLButtonElement>('.prov-row')].find(
+      (row) => row.querySelector('.pname')?.textContent === name,
+    ),
+  );
+};
+const searchButton = () => {
+  const found = labelled('Search');
+  assert.ok(found, 'no search switch');
+  return found;
+};
+/** The switch as a screen reader tells it: pressed, clickable, and its description. */
+const searchState = () => {
+  const button = searchButton();
+  const told = button.getAttribute('aria-describedby') ?? '';
+  return {
+    on: button.getAttribute('aria-pressed') === 'true',
+    able: button.getAttribute('aria-disabled') !== 'true',
+    tip: overlay.target.querySelector(`#${told}`)?.textContent.trim(),
+  };
+};
+const setSearch = async (on: boolean) => {
+  if (searchState().on !== on) await click(searchButton());
+  assert.equal(searchState().on, on);
+};
+const searchCalls = () => calls.filter((call) => call.cmd === 'set_web_search');
+const newestAnswer = () => {
+  const found = [...overlay.target.querySelectorAll<HTMLElement>('.msg.sage')].at(-1);
+  assert.ok(found, 'no answer');
+  return found;
+};
+/** Asks, finishes the answer, and says whether the question went out with a search. */
+const asksToSearch = async (question: string) => {
+  const request = await ask(question);
+  await finishAnswer();
+  return request.args['search'];
+};
+const MAY_HAVE_GONE = 'A web search may already have been sent.';
+
+void test('Overlay search: off until asked for, then sent with each question and remembered', async () => {
+  await show();
+  await pickProvider('Claude');
+  assert.equal(searchState().on, false, 'the search is on unasked');
+  assert.equal(searchState().able, true);
+  assert.match(searchState().tip ?? '', /search service/u);
+  assert.equal(await asksToSearch('Without a search?'), false);
+
+  const before = searchCalls().length;
+  await click(searchButton());
+  assert.deepEqual(
+    searchCalls()
+      .slice(before)
+      .map((call) => call.args),
+    [{ on: true }],
+  );
+  assert.equal(searchState().on, true);
+  assert.equal(await asksToSearch('With a search?'), true);
+
+  // A choice the backend cannot keep still applies to this session.
+  backend.failing.add('set_web_search');
+  await click(searchButton());
+  backend.failing.delete('set_web_search');
+  assert.equal(searchState().on, false);
+  assert.equal(await asksToSearch('And now without?'), false);
+});
+
+void test('Overlay search: a provider that cannot search shows why, and the choice waits', async () => {
+  await show();
+  await pickProvider('Claude');
+  await setSearch(true);
+  const before = searchCalls().length;
+  await pickProvider('Gemini');
+  assert.deepEqual(searchState(), { on: false, able: false, tip: CANNOT_SEARCH });
+  assert.equal(searchButton().disabled, false, 'the keyboard cannot reach the reason');
+  await click(searchButton());
+  assert.equal(searchState().on, false);
+  assert.equal(searchCalls().length, before, 'the remembered choice was changed');
+  assert.equal(await asksToSearch('Can you search?'), false);
+
+  await pickProvider('Claude');
+  assert.equal(searchState().on, true, 'the choice was forgotten');
+  assert.equal(await asksToSearch('Can you?'), true);
+});
+
+void test('Overlay search: who can search is what the backend says', async () => {
+  backend.canSearch = ['gemini'];
+  await show();
+  await pickProvider('Claude');
+  assert.equal(searchState().able, false);
+  await pickProvider('Gemini');
+  assert.equal(searchState().able, true);
+  backend.canSearch = ['claude'];
+  await show();
+  assert.equal(searchState().able, false);
+});
+
+void test('Overlay search: a recap and a translation never search, the hint chips follow the switch', async () => {
+  backend.chatView = {
+    displayGeneration: 50,
+    exchanges: [
+      {
+        savedAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+        question: 'An old question',
+        answer: 'AN OLD ANSWER',
+        provider: 'claude',
+        model: 'm',
+        screenshot: false,
+      },
+    ],
+    save: { state: 'on' },
+    notice: null,
+  };
+  await show();
+  await pickProvider('Claude');
+  await setSearch(true);
+  await click(chip('Where was I?'));
+  assert.equal(asked.at(-1)?.args['recap'], true);
+  assert.equal(asked.at(-1)?.args['search'], false, 'a recap searches the web');
+  await click(labelled('Stop'));
+  assert.ok(!lastAnswer().includes(MAY_HAVE_GONE), 'a recap is said to have searched');
+
+  if (labelled('Hints first')?.getAttribute('aria-pressed') !== 'true') {
+    await click(labelled('Hints first'));
+  }
+  const chipSearches = async (label: string, on: boolean) => {
+    await setSearch(true);
+    const hinted = await ask('Which door?');
+    hinted.send({ kind: 'chunk', text: 'Look at the floor.' });
+    await finishAnswer();
+    await setSearch(on);
+    await click(chip(label));
+    assert.equal(asked.at(-1)?.args['search'], on, `${label} with the switch ${String(on)}`);
+    await finishAnswer();
+  };
+  await chipSearches('Another hint', true);
+  await chipSearches('Another hint', false);
+  await chipSearches('Full answer', true);
+
+  const first = translations.length;
+  await hotkeyShot(80, 90);
+  await click(translateButton());
+  assert.deepEqual(lastCall('translate_screen'), { shotId: 90 });
+  translations[first]?.answer('TRANSLATION OF SHOT 90');
+  await settle();
+  await click(labelled('Chat'));
+});
+
+const page = (n: number) => ({
+  title: `Guide ${String(n)}`,
+  url: `https://example.com/guide/${String(n)}`,
+  host: 'example.com',
+});
+const REPORT = {
+  searched: true,
+  queries: ['foo boss weakness', '<b>foo</b> map'],
+  sources: [page(1), { ...page(2), title: '<img src=x onerror=alert(1)>' }],
+  suggestionHtml: '<div class="suggested">SUGGESTED</div>',
+  note: 'none',
+  hints: false,
+};
+/** What stands under the newest answer about its search, as text. */
+const searchPart = () => newestAnswer().querySelector<HTMLElement>('.search-part');
+const linesOf = (selector: string) =>
+  [...(searchPart()?.querySelectorAll(selector) ?? [])].map((e) => e.textContent.trim());
+const metaLine = () => newestAnswer().querySelector('.meta')?.textContent ?? '';
+
+const checkReport = async () => {
+  const part = searchPart();
+  assert.ok(part, 'nothing says what was searched');
+  assert.match(part.textContent, /Searched for:/u);
+  assert.match(part.textContent, /Sources/u);
+  assert.deepEqual(linesOf('.query'), REPORT.queries);
+  assert.deepEqual(linesOf('.title'), ['Guide 1', '<img src=x onerror=alert(1)>']);
+  assert.deepEqual(linesOf('.host'), ['example.com', 'example.com']);
+  assert.equal(part.querySelectorAll('img, b, a, .suggested').length, 0, 'a text became markup');
+  assert.doesNotMatch(part.textContent, /SUGGESTED/u);
+  assert.match(metaLine(), /searched the web/u);
+  assert.ok(
+    newestAnswer().querySelector(':scope .meta ~ .search-part'),
+    'the sources come before the line with the model',
+  );
+
+  const buttons = [...part.querySelectorAll<HTMLButtonElement>('.source')];
+  assert.deepEqual(
+    buttons.map((button) => button.title),
+    REPORT.sources.map((source) => source.url),
+  );
+  const before = calls.length;
+  await click(buttons[1]);
+  assert.deepEqual(
+    calls.slice(before).map((call) => `${call.cmd} ${JSON.stringify(call.args)}`),
+    ['open_url {"url":"https://example.com/guide/2"}'],
+  );
+};
+
+void test('Overlay search: an answer shows its searches and pages as text, also after a reload', async () => {
+  backend.chatView = { ...backend.chatView, displayGeneration: 60, exchanges: [] };
+  await show();
+  await pickProvider('Claude');
+  await setSearch(true);
+  const request = await ask('What is the boss weak to?');
+  request.send({ kind: 'chunk', text: 'FIRE.' });
+  await settle();
+  assert.match(lastAnswer(), /FIRE\./u, 'the text waits for the search');
+  assert.ok(searchPart() === null, 'the sources are shown before the answer is done');
+  request.send({ kind: 'done', save: { state: 'on' }, search: REPORT });
+  await settle();
+  await checkReport();
+  const hint = chip('Another hint');
+  assert.ok(hint, 'no hint chip under a hinted answer');
+  const after = searchPart()?.compareDocumentPosition(hint) ?? 0;
+  assert.equal(after, 4, 'the hint chips come before the sources');
+  // Finished: nothing is left open about a search.
+  assert.ok(!lastAnswer().includes(MAY_HAVE_GONE));
+
+  backend.chatView = {
+    ...backend.chatView,
+    displayGeneration: 61,
+    exchanges: [
+      {
+        savedAt: '2026-11-01T10:00:00Z',
+        question: 'What is the boss weak to?',
+        answer: 'FIRE.',
+        provider: 'claude',
+        model: 'm',
+        screenshot: false,
+        search: REPORT,
+      },
+    ],
+  };
+  await show();
+  await checkReport();
+});
+
+const OWN_LIST =
+  '\n\nSources:\n- [Page one](https://example.com/guide/1)\n- [Page two](https://example.com/guide/2)';
+const bubbleText = () => newestAnswer().querySelector('.bubble')?.textContent.trim();
+/** What Copy puts on the clipboard for the newest answer. */
+const copied = async () => {
+  const taken: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: (text: string) => {
+        taken.push(text);
+        return Promise.resolve();
+      },
+    },
+  });
+  await click(newestAnswer().querySelector<HTMLButtonElement>('.copy-btn') ?? undefined);
+  Reflect.deleteProperty(navigator, 'clipboard');
+  return taken;
+};
+const reloadWith = async (displayGeneration: number, answerText: string) => {
+  backend.chatView = {
+    ...backend.chatView,
+    displayGeneration,
+    exchanges: [
+      {
+        savedAt: '2026-11-01T10:00:00Z',
+        question: 'What is the boss weak to?',
+        answer: answerText,
+        provider: 'claude',
+        model: 'm',
+        screenshot: false,
+        search: REPORT,
+      },
+    ],
+  };
+  await show();
+};
+
+void test("Overlay search: the model's own list of sources is not shown twice, live or reloaded", async () => {
+  backend.chatView = { ...backend.chatView, displayGeneration: 62, exchanges: [] };
+  await show();
+  await setSearch(true);
+  const request = await ask('What is the boss weak to?');
+  request.send({ kind: 'chunk', text: `FIRE.${OWN_LIST}` });
+  await settle();
+  assert.match(bubbleText() ?? '', /Page two/u, 'hidden while the answer still arrives');
+  request.send({ kind: 'done', save: { state: 'on' }, search: REPORT });
+  await settle();
+  assert.equal(bubbleText(), 'FIRE.');
+  await checkReport();
+
+  // With no page below it, the list is all there is.
+  const unnamed = await ask('And the next one?');
+  unnamed.send({ kind: 'chunk', text: `ICE.${OWN_LIST}` });
+  unnamed.send({ kind: 'done', search: { ...REPORT, sources: [], note: 'queriesOnly' } });
+  await settle();
+  assert.match(bubbleText() ?? '', /ICE\.[\s\S]*Page two/u);
+
+  await reloadWith(63, `FIRE.${OWN_LIST}`);
+  assert.equal(bubbleText(), 'FIRE.');
+  await checkReport();
+});
+
+void test('Overlay search: Copy takes the whole answer, and a later question sends no text of it', async () => {
+  backend.chatView = { ...backend.chatView, displayGeneration: 64, exchanges: [] };
+  await show();
+  await setSearch(true);
+  const request = await ask('What is the boss weak to?');
+  request.send({ kind: 'chunk', text: `FIRE.${OWN_LIST}` });
+  request.send({ kind: 'done', save: { state: 'on' }, search: REPORT });
+  await settle();
+  assert.equal(bubbleText(), 'FIRE.');
+  assert.deepEqual(await copied(), [`FIRE.${OWN_LIST}`]);
+  await reloadWith(65, `FIRE.${OWN_LIST}`);
+  assert.equal(bubbleText(), 'FIRE.');
+  assert.deepEqual(await copied(), [`FIRE.${OWN_LIST}`]);
+
+  // The backend adds the chat from its own whole copy: a shortened answer from
+  // the page must not get between.
+  const next = await ask('And after that?');
+  assert.doesNotMatch(JSON.stringify({ ...next.args, channel: null }), /FIRE/u);
+  await finishAnswer();
+});
+
+void test('Overlay search: a search that found, failed or never ran is told apart', async () => {
+  await show();
+  await setSearch(true);
+  const checkOutcome = async (line: string, change: object, searched: boolean) => {
+    const request = await ask('Anything on the web?');
+    request.send({ kind: 'chunk', text: 'SOMETHING.' });
+    request.send({ kind: 'done', search: { ...REPORT, ...change } });
+    await settle();
+    assert.deepEqual(linesOf('.note'), [line]);
+    assert.equal(metaLine().includes('searched the web'), searched, line);
+  };
+  await checkOutcome(
+    'The search did not name the pages it used.',
+    { sources: [], note: 'queriesOnly' },
+    true,
+  );
+  await checkOutcome(
+    'A web search failed while this answer was written.',
+    { note: 'failed' },
+    true,
+  );
+  await checkOutcome(
+    "Didn't search the web for this answer.",
+    { searched: false, queries: [], sources: [] },
+    false,
+  );
+
+  // An answer asked without a search says nothing about one.
+  await setSearch(false);
+  const plain = await ask('And without?');
+  plain.send({ kind: 'chunk', text: 'NOTHING.' });
+  plain.finish();
+  await settle();
+  assert.ok(searchPart() === null, 'an answer asked without a search shows one');
+  assert.doesNotMatch(lastAnswer(), /the web/u);
+});
+
+void test('Overlay search: an unfinished answer says that a search may have gone out', async () => {
+  await show();
+  await setSearch(true);
+  const failed = await ask('Will this fail?');
+  assert.ok(!lastAnswer().includes(MAY_HAVE_GONE), 'said while the answer is written');
+  failed.send({ kind: 'error', message: 'the provider is busy' });
+  await settle();
+  assert.match(lastAnswer(), /\[error\] the provider is busy/u);
+  assert.ok(lastAnswer().includes(MAY_HAVE_GONE), 'a failed answer');
+
+  const stopped = await ask('Will this stop?');
+  stopped.send({ kind: 'chunk', text: 'HALF' });
+  await settle();
+  // The switch belongs to the next question, not to the one that runs.
+  await setSearch(false);
+  await click(labelled('Stop'));
+  assert.ok(lastAnswer().includes(MAY_HAVE_GONE), 'a stopped answer');
+
+  await ask('Without a search?');
+  await click(labelled('Stop'));
+  assert.ok(!lastAnswer().includes(MAY_HAVE_GONE), 'an answer asked without a search');
+});
+
+void test('Overlay search: a refusal is shown as any other, and nothing was sent', async () => {
+  await show();
+  await setSearch(true);
+  backend.refusal = CANNOT_SEARCH;
+  await type('Refuse this');
+  await enter();
+  backend.refusal = null;
+  assert.ok(lastAnswer().includes(`[error] ${CANNOT_SEARCH}`), lastAnswer());
+  assert.ok(!lastAnswer().includes(MAY_HAVE_GONE), 'a refused question is said to have searched');
+  assert.ok(labelled('Send'), 'the panel still waits for the answer');
+});
+
+void test('Overlay search: an answer stays with its own chat when provider and game change', async () => {
+  backend.chatView = { ...backend.chatView, displayGeneration: 70, exchanges: [] };
+  await show();
+  await setSearch(true);
+  const request = await ask('Which chat is this for?');
+  request.send({ kind: 'chunk', text: 'HALF OF IT' });
+  await settle();
+
+  // Another game comes up, and the launcher window picks another provider.
+  const other = { ...backend.chatView, displayGeneration: 71, exchanges: [] };
+  backend.chatView = other;
+  await show({ hwnd: 71, name: 'Papercrown Kingdoms' });
+  await emitEvent('providers-changed', null);
+  request.send({ kind: 'done', search: REPORT, displayGeneration: 70 });
+  await settle();
+  assert.ok(overlay.target.querySelector('.search-part') === null, 'sources of another chat');
+  assert.doesNotMatch(shown(), /HALF OF IT|Guide 1/u, 'an answer of another chat is shown');
+
+  backend.chatView = {
+    ...other,
+    displayGeneration: 72,
+    exchanges: [
+      {
+        savedAt: '2026-11-01T10:00:00Z',
+        question: 'Which chat is this for?',
+        answer: 'ALL OF IT',
+        provider: 'claude',
+        model: 'm',
+        screenshot: false,
+        search: REPORT,
+      },
+    ],
+  };
+  await show();
+  assert.match(lastAnswer(), /ALL OF IT/u);
+  await checkReport();
+});
+
+void test('Overlay search: the switch starts as the user left it', async () => {
+  backend.webSearch = true;
+  const later = await mountComponent(new URL('Overlay.svelte', import.meta.url), {}, 'overlay');
+  backend.webSearch = false;
+  try {
+    const pressed = () =>
+      [...later.target.querySelectorAll('button')]
+        .find((button) => button.textContent.trim() === 'Search')
+        ?.getAttribute('aria-pressed');
+    assert.equal(pressed(), 'false', 'on with a provider that cannot search');
+    backend.canSearch = ['gemini'];
+    await emitEvent('providers-changed', null);
+    assert.equal(pressed(), 'true', 'the remembered choice was not read');
+  } finally {
+    backend.canSearch = ['claude'];
+    await later.unmount();
+  }
 });

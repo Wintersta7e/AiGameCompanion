@@ -15,7 +15,13 @@
     type SavedExchange,
   } from '../utils/chat';
   import { formatLastPlayed } from '../utils/format';
-  import type { SearchReport } from '../utils/search';
+  import {
+    SEARCH_MAY_BE_SENT,
+    searchSwitch,
+    shownAnswer,
+    type SearchReport,
+    type SearchSupport,
+  } from '../utils/search';
   import { ANOTHER_HINT_TURN, FULL_ANSWER_TURN, showHintChips } from '../utils/hints';
   import { sendsQuestion } from '../utils/keys';
   import { ownKeyOf } from '../utils/overlay-input';
@@ -24,6 +30,7 @@
   import type { LauncherSettings } from '../settings';
   import Markdown from './Markdown.svelte';
   import SageOrb from './SageOrb.svelte';
+  import SearchSources from './SearchSources.svelte';
   import {
     NO_SHOT,
     afterSend,
@@ -54,7 +61,7 @@
     linked: boolean;
     accent?: string;
   } | null;
-  interface Availability extends ModelNames {
+  interface Availability extends ModelNames, SearchSupport {
     gemini: boolean;
     claude: boolean;
     openai: boolean;
@@ -92,6 +99,10 @@
     error?: string;
     // Asked with hints first on; the follow-up chips show only after such an answer.
     hinted?: boolean;
+    // Went out with search on, so a search may have been sent before it ended.
+    searching?: boolean;
+    // What the search of a finished answer did; absent when asked without one.
+    search?: SearchReport | undefined;
   }
 
   const PROVIDER_ORDER: Provider[] = ['gemini', 'claude', 'openai'];
@@ -107,6 +118,8 @@
     gemini_fallback_model: '',
     claude_model: '',
     openai_model: '',
+    can_search: [],
+    cannot_search: '',
   });
   let provider = $state<Provider>('gemini');
   let savedProvider: Provider | null = null;
@@ -134,6 +147,9 @@
   // Hints first: answers to progress questions start as a nudge. Each send
   // carries the value shown here, whatever the saved setting says.
   let hintsFirst = $state(true);
+  // Whether questions may search the web, as the user chose it. What goes out
+  // is `webSwitch.on`: a provider that cannot search leaves the choice alone.
+  let webSearch = $state(false);
   let prompt = $state('');
   let asking = $state(false);
   // Saving turned on or off while an answer streams: the chat reloads once the
@@ -216,6 +232,7 @@
   const canRetakeTranslate = $derived(
     Boolean(game?.linked) && !translateBusy && !sendBlocked(translateShot),
   );
+  const webSwitch = $derived(searchSwitch(availability, provider, webSearch));
   const hintChips = $derived(showHintChips(messages, hintsFirst, asking, canSend));
   // The resume line after a break, and its recap chip.
   const recap = $derived.by(() => {
@@ -256,15 +273,16 @@
   // has to happen before the DOM grows, hence $effect.pre.
   $effect.pre(() => {
     // Re-runs on every appended chunk, on every new message, when an answer
-    // fails (its error line sits below the text) or finishes (the status line
-    // under the input can then wrap, shrinking the list) and when the hint
-    // chips show.
+    // fails (its error line sits below the text) or finishes (its sources sit
+    // below it, and the status line under the input can then wrap, shrinking
+    // the list) and when the hint chips show.
     const last = messages.at(-1);
     const growth =
       messages.length +
       (last?.content.length ?? 0) +
       (last?.error?.length ?? 0) +
       (last?.streaming ? 1 : 0) +
+      (last?.searching ? 1 : 0) +
       (hintChips ? 1 : 0);
     const el = msglistEl;
     if (!el || growth === 0 || el.scrollHeight - el.scrollTop - el.clientHeight > FOLLOW_SLACK)
@@ -339,6 +357,17 @@
     hintsFirst = on;
     try {
       await invoke('set_hints_first', { on });
+    } catch {
+      /* the choice still applies for this session */
+    }
+  }
+
+  async function toggleSearch() {
+    if (!webSwitch.able) return;
+    const on = !webSearch;
+    webSearch = on;
+    try {
+      await invoke('set_web_search', { on });
     } catch {
       /* the choice still applies for this session */
     }
@@ -581,6 +610,7 @@
       complete: true,
       completedAt: Date.parse(exchange.savedAt),
       model: exchange.model || modelLabel(exchange.provider),
+      search: exchange.search,
     },
   ];
 
@@ -673,6 +703,7 @@
       bubble.streaming = false;
       bubble.complete = true;
       bubble.completedAt = Date.now();
+      bubble.search = event.search;
       offerCheckedAt = bubble.completedAt;
       asking = false;
       if (event.save) saveState = event.save;
@@ -680,6 +711,9 @@
       failAnswer(bubble, event.message ?? 'Unknown error');
     }
   }
+
+  // A recap answers from the chat alone.
+  const searches = (isRecap: boolean) => webSwitch.on && !isRecap;
 
   // Send a question, or a recap of the chat so far; Rust adds the saved chat
   // as its history.
@@ -689,6 +723,7 @@
 
     const id = (nextRequestId += 1);
     const convo = conversationId;
+    const search = searches(isRecap);
     activeRequestId = id;
     chatNotice = '';
     // A recap leaves the held screenshot as it is.
@@ -716,7 +751,10 @@
     // failed or stopped answer still shows the chip. A thumbnail that
     // arrives after New chat is freed.
     const asked = messages[idx - 1];
-    const settleShot = (sent: boolean) => {
+    // A refused question reached no one, so no search can have gone out.
+    const answer = messages[idx];
+    const settleStart = (sent: boolean) => {
+      if (answer) answer.searching = sent && search;
       if (sent && asked && thumb) asked.screenshot = true;
       void thumb?.then((bitmap) => {
         if (sent && asked && bitmap && convo === conversationId) asked.thumb = bitmap;
@@ -737,13 +775,13 @@
         channel,
         question,
         shotId,
-        search: false,
+        search,
         hints: hintsFirst,
         recap: isRecap,
       });
-      settleShot(started === true);
+      settleStart(started === true);
     } catch (err) {
-      settleShot(false);
+      settleStart(false);
       // Same guard as the channel handler: a rejection that lands after New chat
       // or a newer Send must not write into the current conversation's bubble.
       if (id !== activeRequestId || convo !== conversationId) return;
@@ -906,13 +944,14 @@
     await refreshProviders();
   }
 
-  // Read once, at mount. Re-reading it on a provider change would put back a
-  // value the backend refused to store, and the panel would then show one
-  // value while the last send used another.
-  async function loadHintsFirst() {
+  // The switches, read once, at mount. Re-reading them on a provider change
+  // would put back a value the backend refused to store, and the panel would
+  // then show one value while the last send used another.
+  async function loadSwitches() {
     try {
       const settings = await invoke<LauncherSettings>('get_settings');
       if (typeof settings.hints_first === 'boolean') hintsFirst = settings.hints_first;
+      if (typeof settings.web_search === 'boolean') webSearch = settings.web_search;
     } catch {
       /* the default applies */
     }
@@ -924,7 +963,7 @@
     document.body.style.background = 'transparent';
 
     void loadSavedProvider();
-    void loadHintsFirst();
+    void loadSwitches();
 
     const listeners = [
       listen<GameInfo>('overlay-status', (event) => {
@@ -1235,7 +1274,7 @@
                     <div class="bubble">
                       <Markdown
                         complete={m.complete === true}
-                        content={m.content}
+                        content={shownAnswer(m.content, m.search)}
                         onplain={() => {
                           m.plain = true;
                         }}
@@ -1257,7 +1296,9 @@
                     </div>
                     {#if copyable(m) || (m.model && (m.content || !m.streaming))}
                       <div class="meta">
-                        {m.model}{m.streaming ? ' · streaming' : ''}{#if copyable(m)}<button
+                        {m.model}{m.streaming ? ' · streaming' : ''}{m.search?.searched
+                          ? ' · searched the web'
+                          : ''}{#if copyable(m)}<button
                             class="copy-btn"
                             onclick={() => copyAnswer(m.content, i)}
                             type="button"
@@ -1265,6 +1306,11 @@
                             {copiedIndex === i ? 'Copied' : 'Copy'}
                           </button>{/if}
                       </div>
+                    {/if}
+                    {#if m.search}
+                      <SearchSources report={m.search} />
+                    {:else if m.searching && !m.streaming && !m.complete}
+                      <div class="maybe-sent">{SEARCH_MAY_BE_SENT}</div>
                     {/if}
                   </div>
                 </div>
@@ -1412,6 +1458,33 @@
                 </svg>
                 Hints first
               </button>
+              <!-- not `disabled` with a provider that cannot search: the keyboard has to reach the reason -->
+              <button
+                class="attach-btn hints-btn search-btn"
+                class:off={!webSwitch.on}
+                class:unable={!webSwitch.able}
+                aria-describedby="search-tip"
+                aria-disabled={!webSwitch.able}
+                aria-label="Search"
+                aria-pressed={webSwitch.on}
+                onclick={toggleSearch}
+                type="button"
+              >
+                <svg
+                  fill="none"
+                  height="18"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.7"
+                  viewBox="0 0 24 24"
+                  width="18"
+                >
+                  <circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" />
+                </svg>
+                Search
+              </button>
+              <div id="search-tip" class="search-tip" role="tooltip">{webSwitch.tip}</div>
               {#if asking}
                 <button
                   class="send-btn"
@@ -2012,6 +2085,11 @@
     font-size: 12.5px;
     color: var(--color-t-lo);
   }
+  .maybe-sent {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--color-t-mid);
+  }
   .copy-btn {
     margin-left: 6px;
     padding: 4px 6px;
@@ -2184,6 +2262,7 @@
     padding: 0 14px 10px;
   }
   .composer {
+    position: relative;
     flex-shrink: 0;
     border-radius: 14px;
     background: var(--color-ink-2);
@@ -2248,6 +2327,39 @@
   .attach-btn:disabled {
     cursor: default;
     opacity: 0.4;
+  }
+  .attach-btn.unable {
+    color: var(--color-t-lo);
+    background: transparent;
+    cursor: default;
+  }
+  /* Over the chat, above the composer: a `title` would not show to the keyboard. */
+  .search-tip {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+    left: 0;
+    z-index: 5;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--color-t-hi);
+    background: var(--color-ink-3);
+    box-shadow:
+      inset 0 0 0 1px var(--color-line),
+      0 8px 24px rgba(0, 0, 0, 0.5);
+    visibility: hidden;
+    pointer-events: none;
+  }
+  /* The mouse may just pass over the switch on its way elsewhere. */
+  .search-btn:hover + .search-tip {
+    visibility: visible;
+    transition: visibility 0s 0.35s;
+  }
+  .search-btn:focus-visible + .search-tip {
+    visibility: visible;
+    transition: none;
   }
   .send-btn {
     flex-shrink: 0;
@@ -2482,10 +2594,15 @@
       height: 38px;
     }
   }
-  /* The narrowest window has room for the tabs' words or their pictures, not for both. */
+  /* The narrowest window has room for the words of the tabs and switches or their pictures, not
+     for both. */
   @media (max-width: 360px) {
-    .tab svg {
+    .tab svg,
+    .hints-btn svg {
       display: none;
+    }
+    .hints-btn {
+      padding: 0 8px;
     }
   }
 </style>

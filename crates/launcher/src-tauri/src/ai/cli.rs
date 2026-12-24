@@ -7,10 +7,12 @@
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 
+use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use super::ChatMessage;
+use super::search::{Guard, SearchFindings, guard_line, surface_line, unknown_step_line};
 
 /// Default Claude model when the user has not configured one. Codex ignores the
 /// model (that CLI rejects an explicit `-m`), so no default is needed there.
@@ -33,8 +35,8 @@ pub(crate) const SHOTS_DIR: &str = "shots";
 ///
 /// `wsl_bash` sources the user's profile and interactive `.bashrc`, which is
 /// where many installs put the CLI on PATH -- but it is also where
-/// nvm/fastfetch/"you have mail" banners print, and Codex output is plain
-/// text, so those lines were parsed as the start of the model's answer.
+/// nvm/fastfetch/"you have mail" banners print, and none of those lines may
+/// be read as the CLI's.
 /// Everything up to and including this marker is discarded, which keeps the
 /// PATH without the noise. A run that never prints it never reached the CLI.
 const WSL_SENTINEL: &str = "__AIGC_STREAM_BEGIN__";
@@ -82,13 +84,67 @@ pub(crate) struct CliConfig {
     pub codex_workdir: String,
 }
 
-/// The CLIs a request may run.
+/// The CLIs a request may run, and what it runs them for.
 pub(super) struct Clis {
+    /// The request's id, as in its other log lines.
+    pub request_id: u64,
+    /// Whether the answer may search the web.
+    pub search: bool,
     /// What detection found.
     pub found: CliConfig,
     /// Starts the CLI of a name on the PATH: `native_command`, but for a
     /// test's stand-in.
     pub native: fn(&str) -> std::process::Command,
+    /// What this run's Codex has refused so far: `REFUSED_SWITCHES`, but for
+    /// a test's own.
+    pub refused: &'static RefusedSwitches,
+}
+
+/// What Codex does by itself unless it is told not to, by the setting that
+/// turns it off: open a picture file it picks, draw, start further agents, and
+/// use the user's apps, plugins, hooks and goals. Every request turns all of
+/// them off. An update may drop one of these names, and Codex then refuses to
+/// start; only a name in this list may be left out to get past that, and a step
+/// this build does not know then ends the request (`UnknownStep::Stop`).
+const CODEX_SWITCHES: [&str; 8] = [
+    "features.view_image",
+    "features.image_generation",
+    "features.multi_agent",
+    "features.apps",
+    "features.plugins",
+    "features.hooks",
+    "features.goals",
+    AGENTS_SWITCH,
+];
+
+/// The only switch outside `features`.
+const AGENTS_SWITCH: &str = "agents.enabled";
+
+/// The switches Codex refused since the app started.
+pub(super) static REFUSED_SWITCHES: RefusedSwitches = RefusedSwitches::new();
+
+/// Names in `CODEX_SWITCHES` the installed Codex does not know.
+pub(super) struct RefusedSwitches(Mutex<Vec<&'static str>>);
+
+impl RefusedSwitches {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn list(&self) -> Vec<&'static str> {
+        self.0.lock().clone()
+    }
+
+    /// Leave `name` out from now on. False if it already was: two requests
+    /// may meet the same refusal.
+    fn add(&self, name: &'static str) -> bool {
+        let mut names = self.0.lock();
+        let new = !names.contains(&name);
+        if new {
+            names.push(name);
+        }
+        new
+    }
 }
 
 /// Which content the parser decoded from one CLI stdout line.
@@ -96,6 +152,22 @@ pub(super) struct Clis {
 enum Parsed {
     Text(String),
     Error(String),
+}
+
+/// Reads one request's stdout, line by line.
+trait StreamParser: Send {
+    /// What `line` adds to the answer, or the error that ends the request.
+    fn line(&mut self, line: &str) -> Option<Parsed>;
+
+    /// The request's error once stdout has ended and the CLI has exited,
+    /// `clean` if it exited well; none leaves the verdict to the exit, the
+    /// text that arrived and stderr.
+    fn end(&mut self, clean: bool) -> Option<String>;
+
+    /// What the request's web search found, once stdout has ended.
+    fn found(&mut self) -> SearchFindings {
+        SearchFindings::default()
+    }
 }
 
 /// The WSL user's home directory, resolved once per run.
@@ -738,29 +810,207 @@ fn build_codex_input(system_prompt: &str, messages: &[ChatMessage]) -> String {
     text
 }
 
-/// Parse a single NDJSON line from Claude CLI stdout.
-fn parse_claude_line(line: &str) -> Option<Parsed> {
-    let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    let msg_type = v.get("type")?.as_str()?;
+/// Claude's web search, the one tool a request may ask for.
+const CLAUDE_SEARCH: &str = "WebSearch";
+/// The step `CLAUDE_SEARCH` itself takes at the provider.
+const CLAUDE_SEARCH_STEP: &str = "web_search";
+/// How Claude's search begins the sentence that stands in for its pages.
+const CLAUDE_SEARCH_FAILED: &str = "Web search error:";
+/// The permission mode every Claude request asks for.
+const CLAUDE_MODE: &str = "dontAsk";
 
-    match msg_type {
-        "stream_event" => {
-            let delta_type = v
-                .pointer("/event/delta/type")
-                .and_then(serde_json::Value::as_str)?;
-            if delta_type == "text_delta" {
-                let text = v
-                    .pointer("/event/delta/text")
-                    .and_then(serde_json::Value::as_str)?;
-                Some(Parsed::Text(text.to_owned()))
+/// What Claude has sent so far.
+#[derive(PartialEq, Eq)]
+enum Heard {
+    Nothing,
+    /// Frames, but not yet `init`.
+    Frames,
+    Init,
+}
+
+/// Reads Claude's stream-json. The arguments keep Claude from acting; this
+/// notices when one of them did not take. Claude reports its tools and its
+/// mode in an `init` frame before anything else.
+struct ClaudeParser {
+    request_id: u64,
+    search: bool,
+    heard: Heard,
+    /// Text of an earlier message is on screen.
+    shown: bool,
+    /// A new message began after it.
+    apart: bool,
+    found: SearchFindings,
+}
+
+impl ClaudeParser {
+    fn new(request_id: u64, search: bool) -> Self {
+        Self {
+            request_id,
+            search,
+            heard: Heard::Nothing,
+            shown: false,
+            apart: false,
+            found: SearchFindings::default(),
+        }
+    }
+
+    fn stop(&self, guard: &Guard) -> String {
+        tracing::warn!("{}", guard_line(self.request_id, "Claude", guard));
+        guard.message()
+    }
+
+    /// Check what Claude says it runs with: another mode ends the request, a
+    /// tool or server nobody asked for is only logged, as the arguments and
+    /// the mode still keep it from being used.
+    fn init(&mut self, frame: &serde_json::Value) -> Option<Parsed> {
+        use serde_json::Value;
+        let list = |key| frame.get(key).and_then(Value::as_array);
+        let mode = frame.get("permissionMode").and_then(Value::as_str);
+        let mode = mode.unwrap_or_default();
+        if self.heard != Heard::Init {
+            self.heard = Heard::Init;
+            let tools = list("tools").map_or(0, Vec::len);
+            let asked = list("tools")
+                .is_some_and(|tools| self.search && tools.iter().any(|tool| tool == CLAUDE_SEARCH));
+            let servers = list("mcp_servers").map_or(0, Vec::len);
+            let asked_for = asked.then_some(CLAUDE_SEARCH);
+            let line = surface_line(self.request_id, tools, asked_for, servers, mode);
+            if tools > usize::from(asked) || servers > 0 {
+                tracing::warn!("{line}");
             } else {
-                None
+                tracing::info!("{line}");
             }
         }
-        // A successful result is the stream's end.
-        "result" => claude_result_error(&v).map(Parsed::Error),
-        // system, assistant, etc -- ignore.
-        _ => None,
+        (mode != CLAUDE_MODE).then(|| Parsed::Error(self.stop(&Guard::Mode(mode.to_owned()))))
+    }
+
+    /// The first tool `frame` uses that this request did not ask for.
+    fn unasked_tool(&self, frame: &serde_json::Value, nested: bool) -> Option<String> {
+        use serde_json::Value;
+        let asked = if nested {
+            CLAUDE_SEARCH_STEP
+        } else {
+            CLAUDE_SEARCH
+        };
+        let whole = frame
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        whole
+            .chain(frame.pointer("/event/content_block"))
+            .filter(|block| {
+                // `tool_use`, and what runs at the provider: `server_tool_use`.
+                let kind = block.get("type").and_then(Value::as_str);
+                kind.is_some_and(|kind| kind.ends_with("tool_use"))
+            })
+            .map(|block| block.get("name").and_then(Value::as_str))
+            .find(|name| !self.search || *name != Some(asked))
+            .map(|name| name.unwrap_or_default().to_owned())
+    }
+
+    /// Keep what a whole frame tells of the search: the query Claude asked for,
+    /// or the pages it was given. A failed search mostly comes as a sentence
+    /// among the results.
+    fn note_search(&mut self, frame: &serde_json::Value) {
+        use serde_json::Value;
+        let list = |path| {
+            let list = frame.pointer(path).and_then(Value::as_array);
+            list.into_iter().flatten()
+        };
+        for block in list("/message/content") {
+            let is = |key, word| block.get(key).and_then(Value::as_str) == Some(word);
+            if is("type", "tool_use") && is("name", CLAUDE_SEARCH) {
+                if let Some(query) = block.pointer("/input/query").and_then(Value::as_str) {
+                    self.found.add_query(query);
+                }
+            } else if block.get("is_error").and_then(Value::as_bool) == Some(true) {
+                self.found.failed = true;
+            }
+        }
+        for result in list("/tool_use_result/results") {
+            if let Some(text) = result.as_str() {
+                self.found.failed |= text.starts_with(CLAUDE_SEARCH_FAILED);
+            }
+            let pages = result.get("content").and_then(Value::as_array);
+            for page in pages.into_iter().flatten() {
+                self.found.add_page(page);
+            }
+        }
+    }
+
+    /// The answer text of a `stream_event` frame. A searching answer comes in
+    /// several messages, which start their own paragraph.
+    fn text(&mut self, frame: &serde_json::Value) -> Option<Parsed> {
+        use serde_json::Value;
+        let text_of = |path| frame.pointer(path).and_then(Value::as_str);
+        if text_of("/event/type") == Some("message_start") {
+            self.apart = self.search && self.shown;
+        }
+        if text_of("/event/delta/type")? != "text_delta" {
+            return None;
+        }
+        let text = text_of("/event/delta/text")?;
+        let gap = if self.apart { "\n\n" } else { "" };
+        (self.shown, self.apart) = (true, false);
+        Some(Parsed::Text(format!("{gap}{text}")))
+    }
+}
+
+impl StreamParser for ClaudeParser {
+    fn line(&mut self, line: &str) -> Option<Parsed> {
+        use serde_json::Value;
+        let frame: Value = serde_json::from_str(line).ok()?;
+        let kind = frame.get("type")?.as_str()?;
+        if self.heard == Heard::Nothing {
+            self.heard = Heard::Frames;
+        }
+        match kind {
+            "system" => {
+                let subtype = frame.get("subtype").and_then(Value::as_str);
+                return (subtype == Some("init"))
+                    .then(|| self.init(&frame))
+                    .flatten();
+            }
+            // Claude's own reason, also when it failed before `init`.
+            "result" => {
+                if let Some(message) = claude_result_error(&frame) {
+                    return Some(Parsed::Error(message));
+                }
+            }
+            "stream_event" | "assistant" | "user" => {}
+            _ => return None,
+        }
+        if self.heard != Heard::Init {
+            return Some(Parsed::Error(self.stop(&Guard::BeforeInit)));
+        }
+        let nested = frame
+            .get("parent_tool_use_id")
+            .is_some_and(|id| !id.is_null());
+        if let Some(tool) = self.unasked_tool(&frame, nested) {
+            return Some(Parsed::Error(self.stop(&Guard::Tool(tool))));
+        }
+        // A nested step repeats what the search itself reports.
+        if nested {
+            return None;
+        }
+        if kind == "stream_event" {
+            return self.text(&frame);
+        }
+        if self.search {
+            self.note_search(&frame);
+        }
+        None
+    }
+
+    fn end(&mut self, clean: bool) -> Option<String> {
+        // One that failed says why on stderr; one that said nothing at all is
+        // told apart by the caller.
+        (clean && self.heard == Heard::Frames).then(|| self.stop(&Guard::NoInit))
+    }
+
+    fn found(&mut self) -> SearchFindings {
+        std::mem::take(&mut self.found)
     }
 }
 
@@ -815,17 +1065,217 @@ fn claude_result_error(frame: &serde_json::Value) -> Option<String> {
     )
 }
 
-/// Parse a single line from Codex CLI stdout. Without `--json`, `codex exec`
-/// prints only the answer there, as plain text (everything else goes to
-/// stderr), so every line -- a JSON object, a blank line -- is the answer and is
-/// emitted verbatim. The newline `lines()` removed is put back, so the answer
-/// keeps its line breaks and blank lines (paragraphs, lists).
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "run_cli takes one parser shape for both CLIs"
-)]
-fn parse_codex_line(line: &str) -> Option<Parsed> {
-    Some(Parsed::Text(format!("{line}\n")))
+/// The steps by which Codex would act on the PC or hand work on. Its
+/// arguments turn all of them off; one that starts anyway ends the request.
+const CODEX_ACTS: [&str; 5] = [
+    "command_execution",
+    "file_change",
+    "mcp_tool_call",
+    "collab_tool_call",
+    "sub_agent_activity",
+];
+/// A step newer versions report by the name of its `tool` alone, whether it is
+/// one of `CODEX_ACTING_TOOLS`, of `CODEX_HARMLESS_TOOLS`, or new.
+const CODEX_TOOL: &str = "tool_call";
+/// The tools that by themselves touch nothing on the PC. Most models take
+/// every step, a search included, inside a script (`exec`, `wait`); what the
+/// script does is reported as steps of their own. A namespace is written
+/// before the name without a break (`clock`, `message_user`).
+const CODEX_HARMLESS_TOOLS: [&str; 15] = [
+    "exec",
+    "wait",
+    "update_plan",
+    "tool_search",
+    "sleep",
+    "clocksleep",
+    "clockcurr_time",
+    "new_context",
+    "get_context_remaining",
+    "request_user_input",
+    "message_userrequest_user_input",
+    "request_user_input_async",
+    "message_userrequest_user_input_async",
+    "send_message_to_user_async",
+    "message_usersend_message_to_user_async",
+];
+/// The tools known to act: they run or feed a command, change a file, open a
+/// picture, draw or search. Any other name ends the request too, but as one
+/// only an update of this app can judge.
+const CODEX_ACTING_TOOLS: [&str; 7] = [
+    "exec_command",
+    "write_stdin",
+    "local_shell",
+    "apply_patch",
+    "view_image",
+    "image_generation",
+    CODEX_SEARCH_TOOL,
+];
+/// Codex's web search as a tool: a search that failed before it began.
+const CODEX_SEARCH_TOOL: &str = "webrun";
+/// Codex's web search step.
+const CODEX_SEARCH: &str = "web_search";
+/// The other steps an answer may hold. `error` is a warning, such as one about
+/// a setting: an answer goes on after it.
+const CODEX_HARMLESS: [&str; 4] = ["agent_message", "reasoning", "todo_list", "error"];
+
+/// What becomes of a step whose kind this build does not know.
+#[derive(Debug, PartialEq, Eq)]
+enum UnknownStep {
+    /// It is logged, and the answer goes on.
+    Log,
+    /// One was logged, which is enough for a request.
+    Logged,
+    /// It ends the request: Codex runs without one of `CODEX_SWITCHES`, and
+    /// what that switch held back may come under a new name.
+    Stop,
+}
+
+/// Reads the events of `codex exec --json`. Only the last message of the turn
+/// is the answer, and only once the turn has ended: the ones before it say
+/// what Codex is about to do.
+struct CodexParser {
+    request_id: u64,
+    search: bool,
+    /// The newest message, until the turn ends.
+    message: Option<String>,
+    answered: bool,
+    /// The newest `error` event: maybe the end, maybe a retry's notice.
+    error: Option<String>,
+    unknown_step: UnknownStep,
+    found: SearchFindings,
+}
+
+impl CodexParser {
+    fn new(request_id: u64, search: bool) -> Self {
+        Self {
+            request_id,
+            search,
+            message: None,
+            answered: false,
+            error: None,
+            unknown_step: UnknownStep::Log,
+            found: SearchFindings::default(),
+        }
+    }
+
+    /// Codex's own reason as the user sees it, logged as well.
+    fn failed(&self, reason: &str) -> String {
+        let message = cut_chars(
+            &format!("Codex CLI failed: ERROR: {reason}"),
+            super::gemini::MAX_ERROR_MESSAGE_CHARS,
+        );
+        tracing::warn!("Request {}: {message}", self.request_id);
+        message
+    }
+
+    /// What a `CODEX_TOOL` step ends the request with; none if its tool is no
+    /// act.
+    fn tool_guard(&self, item: &serde_json::Value) -> Option<Guard> {
+        let tool = item.get("tool").and_then(serde_json::Value::as_str);
+        let tool = tool.unwrap_or_default();
+        if CODEX_HARMLESS_TOOLS.contains(&tool) || (self.search && tool == CODEX_SEARCH_TOOL) {
+            None
+        } else if CODEX_ACTING_TOOLS.contains(&tool) {
+            Some(Guard::Step(CODEX_TOOL))
+        } else {
+            Some(Guard::NewTool)
+        }
+    }
+
+    /// Keep what a finished search tells. The `query` of a step that opened or
+    /// read a page is its address, and that of several queries only the first.
+    fn note_search(&mut self, item: &serde_json::Value) {
+        use serde_json::Value;
+        let list = |path| {
+            let list = item.pointer(path).and_then(Value::as_array);
+            list.into_iter().flatten()
+        };
+        let text_of = |path| item.pointer(path).and_then(Value::as_str);
+        let mut queries = list("/action/queries").filter_map(Value::as_str).peekable();
+        if queries.peek().is_some() {
+            queries.for_each(|query| self.found.add_query(query));
+        } else if !matches!(text_of("/action/type"), Some("open_page" | "find_in_page")) {
+            self.found.add_query(text_of("/query").unwrap_or_default());
+        }
+        list("/results").for_each(|page| self.found.add_page(page));
+    }
+
+    /// A step, read loosely: its other fields differ between versions, and one
+    /// version writes `id` twice.
+    fn item(&mut self, item: &serde_json::Value, completed: bool) -> Option<Parsed> {
+        use serde_json::Value;
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        let known = [CODEX_SEARCH, CODEX_TOOL].contains(&kind) || CODEX_HARMLESS.contains(&kind);
+        let guard = if kind == CODEX_TOOL {
+            self.tool_guard(item)
+        } else {
+            CODEX_ACTS
+                .into_iter()
+                .chain((!self.search).then_some(CODEX_SEARCH))
+                .find(|act| *act == kind)
+                .map(Guard::Step)
+                .or_else(|| {
+                    (!known && self.unknown_step == UnknownStep::Stop).then_some(Guard::NewTool)
+                })
+        };
+        if let Some(guard) = guard {
+            tracing::warn!("{}", guard_line(self.request_id, "Codex", &guard));
+            return Some(Parsed::Error(guard.message()));
+        }
+        if kind == "agent_message" && completed {
+            self.message = item.get("text").and_then(Value::as_str).map(str::to_owned);
+        }
+        if kind == CODEX_SEARCH && completed {
+            self.note_search(item);
+        }
+        if kind == CODEX_TOOL && completed {
+            let tool = item.get("tool").and_then(Value::as_str);
+            self.found.failed |= tool == Some(CODEX_SEARCH_TOOL);
+        }
+        if !known && self.unknown_step == UnknownStep::Log {
+            self.unknown_step = UnknownStep::Logged;
+            tracing::info!("{}", unknown_step_line(self.request_id, "Codex"));
+        }
+        None
+    }
+}
+
+impl StreamParser for CodexParser {
+    fn line(&mut self, line: &str) -> Option<Parsed> {
+        use serde_json::Value;
+        let event: Value = serde_json::from_str(line).ok()?;
+        let text_of = |path| event.pointer(path).and_then(Value::as_str);
+        match text_of("/type")? {
+            kind @ ("item.started" | "item.updated" | "item.completed") => {
+                self.item(event.get("item")?, kind == "item.completed")
+            }
+            "turn.completed" => {
+                let text = self.message.take()?;
+                self.answered = true;
+                Some(Parsed::Text(text))
+            }
+            "turn.failed" => {
+                let reason = text_of("/error/message").unwrap_or("the turn failed");
+                Some(Parsed::Error(self.failed(reason)))
+            }
+            "error" => {
+                self.error = text_of("/message").map(str::to_owned);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn end(&mut self, clean: bool) -> Option<String> {
+        if clean && self.answered {
+            return None;
+        }
+        self.error.take().map(|reason| self.failed(&reason))
+    }
+
+    fn found(&mut self) -> SearchFindings {
+        std::mem::take(&mut self.found)
+    }
 }
 
 /// A new screenshot file name in `dir`.
@@ -922,44 +1372,97 @@ pub(crate) fn sweep_shots(dir: &std::path::Path) -> usize {
     removed
 }
 
-/// Codex's arguments when it runs from the Windows PATH. The prompt goes on
-/// stdin, never as an argument, and the `=` form keeps the image path bound to
-/// its flag. `--ephemeral` keeps the prompt, the history and the screenshot out
-/// of Codex's own session files. `--disable shell_tool` takes away the tool
-/// that runs commands, and `--ignore-user-config` skips the user's Codex
-/// config file (MCP servers, model, effort), so Codex answers with its own
-/// default model.
-fn codex_args(work_dir: &str, image: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-a",
-        "never",
+/// Codex's arguments, the same in both modes but for the image, which the WSL
+/// script adds itself. The prompt goes on stdin, never as an argument, and the
+/// `=` form keeps the image path bound to its flag. `--ephemeral` keeps the
+/// prompt, the history and the screenshot out of Codex's own session files.
+/// `--disable shell_tool` takes away the tool that runs commands, and
+/// `--ignore-user-config` skips the user's Codex config file (MCP servers,
+/// model, effort), so Codex answers with its own default model. That nothing
+/// waits for an approval is said as a setting: `exec` ignores the `-a` flag.
+///
+/// `web_search=disabled` has to be said: without it Codex searches when it
+/// likes. With `search` it is `cached`: the search is answered from the
+/// provider's index, which is asked not to open pages, so a hostile page is
+/// less able to have the chat sent to an address it names. The
+/// `CODEX_SWITCHES` follow, without those in `refused`. `--json` reports every
+/// step, not only the answer (`CodexParser`).
+fn codex_args(work_dir: &str, image: Option<&str>, refused: &[&str], search: bool) -> Vec<String> {
+    let web_search = if search {
+        "web_search=cached"
+    } else {
+        "web_search=disabled"
+    };
+    let mut args = [
+        "-c",
+        "approval_policy=never",
         "-s",
         "read-only",
         "--disable",
         "shell_tool",
-        "-C",
-        work_dir,
-        "exec",
-        "--skip-git-repo-check",
-        "--ephemeral",
-        "--ignore-user-config",
+        "-c",
+        web_search,
     ]
-    .into_iter()
     .map(str::to_owned)
-    .collect();
+    .to_vec();
+    for name in CODEX_SWITCHES {
+        if !refused.contains(&name) {
+            args.extend(["-c".to_owned(), format!("{name}=false")]);
+        }
+    }
+    args.extend(
+        [
+            "-C",
+            work_dir,
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--ignore-user-config",
+            "--json",
+        ]
+        .map(str::to_owned),
+    );
     if let Some(image) = image {
         args.push(format!("--image={image}"));
     }
     args
 }
 
-/// The Codex command `wsl_run_script` runs.
-fn codex_wsl_script(work_dir: &str) -> String {
+/// The Codex command `wsl_run_script` runs: `codex_args`, each one quoted.
+fn codex_wsl_script(work_dir: &str, refused: &[&str], search: bool) -> String {
     format!(
-        "codex -a never -s read-only --disable shell_tool -C {} exec \
-         --skip-git-repo-check --ephemeral --ignore-user-config",
-        shell_escape(work_dir),
+        "codex {}",
+        quoted(&codex_args(work_dir, None, refused, search))
     )
+}
+
+/// `args` as part of a shell command line, each one quoted.
+fn quoted(args: &[String]) -> String {
+    let args: Vec<String> = args.iter().map(|arg| shell_escape(arg)).collect();
+    args.join(" ")
+}
+
+/// The switch Codex says it does not know, if it is one that may be left out.
+/// It checks its settings before it reads the prompt, names the first unknown
+/// one and ends. Only that sentence counts: a warning, or the error of a
+/// request that did go out, may name a switch too.
+///
+/// One it says without the name: under `agents` an unknown setting is read as
+/// one of the user's own agents, so a config error there is `AGENTS_SWITCH`.
+fn refused_switch(stderr_tail: &[String]) -> Option<&'static str> {
+    let mut lines = stderr_tail.iter().map(|line| line.trim());
+    if lines
+        .clone()
+        .any(|line| line.starts_with("Error loading config.toml:"))
+        && lines.clone().any(|line| line == "in `agents`")
+    {
+        return Some(AGENTS_SWITCH);
+    }
+    let named = lines.find_map(|line| {
+        let rest = line.strip_prefix("Error: unknown configuration field `")?;
+        rest.split_once('`').map(|(name, _)| name)
+    })?;
+    CODEX_SWITCHES.into_iter().find(|name| *name == named)
 }
 
 /// The script `wsl_bash` runs for one request: `cli`, a command line with
@@ -990,12 +1493,20 @@ fn wsl_run_script(cli: &str, prompt: &str, image: Option<&str>) -> String {
 /// Claude's arguments, the same in both modes. The prompt goes on stdin.
 ///
 /// Sage only wants text back, so the child runs without the user's setup:
-/// `--tools ''` offers no tool, `--safe-mode` skips their CLAUDE.md, plugins,
-/// hooks, skills and MCP servers, `--strict-mcp-config` drops every MCP server
-/// not named here (none is), `--permission-mode dontAsk` denies instead of
-/// asking, and `--no-session-persistence` keeps the conversation off disk.
-pub(super) fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
-    [
+/// `--tools ''` offers no built-in tool, or with `search` only the web search,
+/// which `--allowedTools` lets run unasked; `--disallowedTools mcp__*` denies the
+/// tools of any MCP server, which `--tools` does not cover, `--safe-mode` skips
+/// their CLAUDE.md, plugins, hooks, skills and MCP servers,
+/// `--strict-mcp-config` drops every MCP server not named here (none is),
+/// `--permission-mode dontAsk` denies instead of asking, and
+/// `--no-session-persistence` keeps the conversation off disk.
+pub(super) fn claude_args(model: &str, system_prompt: &str, search: bool) -> Vec<String> {
+    let tools: &[&str] = if search {
+        &["--tools", CLAUDE_SEARCH, "--allowedTools", CLAUDE_SEARCH]
+    } else {
+        &["--tools", ""]
+    };
+    let before = [
         "-p",
         "--input-format",
         "stream-json",
@@ -1003,31 +1514,34 @@ pub(super) fn claude_args(model: &str, system_prompt: &str) -> Vec<String> {
         "stream-json",
         "--verbose",
         "--include-partial-messages",
-        "--tools",
-        "",
+    ];
+    let after = [
+        "--disallowedTools",
+        "mcp__*",
         "--no-session-persistence",
         "--safe-mode",
         "--strict-mcp-config",
         "--permission-mode",
-        "dontAsk",
+        CLAUDE_MODE,
         "--model",
         model,
         "--system-prompt",
         system_prompt,
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
+    ];
+    [&before, tools, &after]
+        .concat()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The script `wsl_bash` runs for Claude: `claude_args`, each one quoted, so
 /// the empty `--tools` value stays a literal `''`.
-fn claude_wsl_script(model: &str, system_prompt: &str) -> String {
-    let args: Vec<String> = claude_args(model, system_prompt)
-        .iter()
-        .map(|arg| shell_escape(arg))
-        .collect();
-    format!("claude {}", args.join(" "))
+fn claude_wsl_script(model: &str, system_prompt: &str, search: bool) -> String {
+    format!(
+        "claude {}",
+        quoted(&claude_args(model, system_prompt, search))
+    )
 }
 
 /// Stream a Claude response by spawning the Claude CLI in stream-json mode.
@@ -1040,7 +1554,7 @@ pub(super) async fn stream_claude<F>(
     screenshot: Option<&str>,
     files_dir: Option<&std::path::Path>,
     on_chunk: F,
-) -> Result<(), String>
+) -> Result<SearchFindings, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
@@ -1050,13 +1564,18 @@ where
     validate_model_name(model)?;
 
     let run = CliRun::plain("Claude", build_claude_input(messages, screenshot));
+    let parser = ClaudeParser::new(clis.request_id, clis.search);
     if clis.found.claude == CliMode::Wsl {
-        let claude = claude_wsl_script(model, system_prompt);
-        return run_in_wsl(&claude, None, files_dir, run, on_chunk, parse_claude_line).await;
+        let claude = claude_wsl_script(model, system_prompt, clis.search);
+        return run_in_wsl(&claude, None, files_dir, run, on_chunk, parser)
+            .await?
+            .answered("Claude");
     }
     let mut cmd = Command::from((clis.native)("claude"));
-    cmd.args(claude_args(model, system_prompt));
-    run_cli(&mut cmd, run, on_chunk, parse_claude_line).await
+    cmd.args(claude_args(model, system_prompt, clis.search));
+    run_to_end(&mut cmd, run, on_chunk, parser)
+        .await?
+        .answered("Claude")
 }
 
 /// Run `cli`, a command line with each word quoted, inside WSL through
@@ -1070,11 +1589,11 @@ async fn run_in_wsl<F, P>(
     files_dir: Option<&std::path::Path>,
     mut run: CliRun<'_>,
     on_chunk: F,
-    parse_line: P,
-) -> Result<(), String>
+    parser: P,
+) -> Result<Ended, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
-    P: Fn(&str) -> Option<Parsed> + Send + Sync,
+    P: StreamParser,
 {
     let label = run.label;
     let prompt = files_dir
@@ -1089,8 +1608,8 @@ where
     let script = wsl_run_script(cli, &prompt.path.to_string_lossy(), image);
     run.script = Some(wsl_stdin(&script));
     run.skip_until = Some(WSL_SENTINEL);
-    let result = run_cli(&mut Command::from(wsl_bash()), run, on_chunk, parse_line).await;
-    // Only now may the file go: the CLI reads it while `run_cli` runs.
+    let result = run_to_end(&mut Command::from(wsl_bash()), run, on_chunk, parser).await;
+    // Only now may the file go: the CLI reads it while `run_to_end` runs.
     drop(prompt);
     result
 }
@@ -1102,14 +1621,18 @@ where
 /// timeout, Stop or a newer request. When the file cannot be written (or there
 /// is no folder) the request ends with an error before Codex is spawned. In
 /// WSL the prompt goes through a file in `shots_dir` too (see `run_in_wsl`).
+///
+/// A Codex that refuses one of the `CODEX_SWITCHES` is started again without
+/// it. It had read nothing, so to the user this is still one request, under
+/// the same total time limit and with the same screenshot file.
 pub(super) async fn stream_codex<F>(
     clis: &Clis,
     system_prompt: &str,
     messages: &[ChatMessage],
     shots_dir: Option<&std::path::Path>,
     png: Option<&[u8]>,
-    on_chunk: F,
-) -> Result<(), String>
+    mut on_chunk: F,
+) -> Result<SearchFindings, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
@@ -1125,30 +1648,60 @@ where
         .as_ref()
         .map(|temp| temp.path.to_string_lossy().into_owned());
 
-    let work_dir = clis.found.codex_workdir.as_str();
-    let run = CliRun::plain("Codex", build_codex_input(system_prompt, messages));
-    let result = if clis.found.codex == CliMode::Wsl {
-        let codex = codex_wsl_script(work_dir);
-        run_in_wsl(
-            &codex,
-            image.as_deref(),
-            shots_dir,
-            run,
-            on_chunk,
-            parse_codex_line,
-        )
-        .await
-    } else {
-        let mut cmd = Command::from((clis.native)("codex"));
-        cmd.args(codex_args(work_dir, image.as_deref()));
-        run_cli(&mut cmd, run, on_chunk, parse_codex_line).await
+    let prompt = build_codex_input(system_prompt, messages);
+    let result = loop {
+        let refused = clis.refused.list();
+        let run = CliRun::plain("Codex", prompt.clone());
+        let image = image.as_deref();
+        // Boxed: the future is large.
+        let started = run_codex(clis, &refused, image, shots_dir, run, &mut on_chunk);
+        let ended = match Box::pin(started).await {
+            Ok(ended) => ended,
+            Err(message) => break Err(message),
+        };
+        // Only a switch that was sent can be left out, so this ends.
+        let Some(name) = ended
+            .refused_switch()
+            .filter(|name| !refused.contains(name))
+        else {
+            break ended.answered("Codex");
+        };
+        if clis.refused.add(name) {
+            tracing::warn!("Codex does not know the setting {name}; leaving it out from now on");
+        }
     };
-    // Only now may the file go: Codex reads it while `run_cli` runs.
+    // Only now may the file go: Codex reads it while it runs.
     drop(temp_shot);
     result
 }
 
-/// One CLI request as `run_cli` drives it.
+/// Start Codex once, without the switches in `refused`, and read it to its end.
+async fn run_codex<F>(
+    clis: &Clis,
+    refused: &[&str],
+    image: Option<&str>,
+    files_dir: Option<&std::path::Path>,
+    run: CliRun<'_>,
+    on_chunk: F,
+) -> Result<Ended, String>
+where
+    F: FnMut(String) -> Result<(), String> + Send,
+{
+    let work_dir = clis.found.codex_workdir.as_str();
+    let mut parser = CodexParser::new(clis.request_id, clis.search);
+    if !refused.is_empty() {
+        parser.unknown_step = UnknownStep::Stop;
+    }
+    if clis.found.codex == CliMode::Wsl {
+        let codex = codex_wsl_script(work_dir, refused, clis.search);
+        return run_in_wsl(&codex, image, files_dir, run, on_chunk, parser).await;
+    }
+    let mut cmd = Command::from((clis.native)("codex"));
+    cmd.args(codex_args(work_dir, image, refused, clis.search));
+    run_to_end(&mut cmd, run, on_chunk, parser).await
+}
+
+/// One CLI request as `run_to_end` drives it.
 struct CliRun<'a> {
     /// The CLI's name in messages and the log.
     label: &'a str,
@@ -1177,21 +1730,66 @@ impl<'a> CliRun<'a> {
     }
 }
 
+/// How a CLI ended, once its output was read to the end.
+struct Ended {
+    status: std::io::Result<std::process::ExitStatus>,
+    /// The request's error as the stream told it (`StreamParser::end`).
+    reported: Option<String>,
+    /// What stdout held.
+    streamed: Streamed,
+    stderr_tail: Vec<String>,
+    stderr_lines: usize,
+    found: SearchFindings,
+}
+
+impl Ended {
+    /// What the web search of the CLI `label` found, unless the request failed.
+    fn answered(mut self, label: &str) -> Result<SearchFindings, String> {
+        let found = std::mem::take(&mut self.found);
+        self.outcome(label).map(|()| found)
+    }
+
+    /// The request's result, for the CLI `label`.
+    fn outcome(self, label: &str) -> Result<(), String> {
+        if let Some(message) = self.reported {
+            return Err(message);
+        }
+        request_outcome(
+            label,
+            self.status,
+            self.streamed == Streamed::Text,
+            &self.stderr_tail,
+            self.stderr_lines,
+        )
+    }
+
+    /// The switch Codex refused to start with; none once it wrote any line to
+    /// stdout, an event without text included: by then it may have asked.
+    fn refused_switch(&self) -> Option<&'static str> {
+        let failed = self.status.as_ref().is_ok_and(|status| !status.success());
+        if failed && self.streamed == Streamed::Nothing {
+            refused_switch(&self.stderr_tail)
+        } else {
+            None
+        }
+    }
+}
+
 /// Spawn a CLI child, write `input` to stdin, and stream parsed stdout lines to
 /// `on_chunk`. stdin/stdout/stderr are driven concurrently in this one future so
 /// that aborting the owning task drops the child; `kill_on_drop` then terminates
 /// it, and on Windows its job ends every process it started. Note: in WSL mode
 /// the direct child is `wsl.exe`, so this ends the relay but may orphan the
 /// in-distro CLI process (a known limitation, same as before).
-async fn run_cli<F, P>(
+async fn run_to_end<F, P>(
     cmd: &mut Command,
     run: CliRun<'_>,
     mut on_chunk: F,
-    parse_line: P,
-) -> Result<(), String>
+    mut parser: P,
+) -> Result<Ended, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
-    P: Fn(&str) -> Option<Parsed> + Send + Sync,
+    P: StreamParser,
 {
     let CliRun {
         label,
@@ -1219,8 +1817,7 @@ where
         .ok_or_else(|| format!("Failed to open {label} stdout."))?;
     let stderr = child.stderr.take();
 
-    let prompt = input.as_str();
-    let stdin_text = script.as_deref().unwrap_or(prompt);
+    let stdin_text = script.as_deref().unwrap_or(&input);
     let write_fut = async move {
         crate::util::log_if_err(
             "write the CLI prompt",
@@ -1232,7 +1829,7 @@ where
     };
 
     // Every line the child writes, on either pipe, is a sign of life: Codex
-    // reports its progress on stderr and prints the answer only at the end.
+    // reports its steps long before the answer, which comes only at the end.
     let activity = tokio::sync::Notify::new();
     let idle_watch = async {
         while tokio::time::timeout(idle, activity.notified())
@@ -1241,7 +1838,7 @@ where
         {}
     };
 
-    let stderr_fut = read_stderr_tail(stderr, prompt, &activity);
+    let stderr_fut = read_stderr_tail(stderr, &input, &activity);
 
     // Boxed: the read state would make every caller's future large.
     let read_fut = Box::pin(read_answer(
@@ -1250,7 +1847,7 @@ where
         skip_until,
         &activity,
         &mut on_chunk,
-        parse_line,
+        &mut parser,
     ));
 
     // Returning drops the child, which `kill_on_drop` (and its job) ends. A
@@ -1271,21 +1868,27 @@ where
     };
     let ((), (stderr_tail, stderr_lines), streamed) = joined?;
     tracing::debug!("{label} wrote {stderr_lines} stderr line(s)");
-    let emitted = match streamed {
-        Streamed::NotStarted => {
-            tracing::warn!("{label} did not start in WSL: no start marker on stdout");
-            return Err(not_started_message(label, &stderr_tail));
-        }
-        Streamed::Nothing => false,
-        Streamed::Text => true,
-    };
+    if streamed == Streamed::NotStarted {
+        tracing::warn!("{label} did not start in WSL: no start marker on stdout");
+        return Err(not_started_message(label, &stderr_tail));
+    }
 
     // Stdout reaching EOF is NOT success. Without this, a CLI that fails before
     // printing anything -- not logged in, binary missing, WSL distro down --
     // reached the user as a completed, empty answer with no error at all.
     let status = child.wait().await;
-    drop(child);
-    request_outcome(label, status, emitted, &stderr_tail, stderr_lines)
+    Ok(Ended {
+        reported: parser.end(exited_well(&status)),
+        status,
+        streamed,
+        stderr_tail,
+        stderr_lines,
+        found: parser.found(),
+    })
+}
+
+fn exited_well(status: &std::io::Result<std::process::ExitStatus>) -> bool {
+    status.as_ref().is_ok_and(std::process::ExitStatus::success)
 }
 
 /// Pipe all three streams of `cmd` and tie its child to this process: dropped
@@ -1345,8 +1948,10 @@ fn cli_failed(
 enum Streamed {
     /// The marker `skip_until` names never came: the CLI never ran.
     NotStarted,
-    /// No text arrived.
+    /// No line arrived.
     Nothing,
+    /// Lines arrived, but no text of an answer.
+    Lines,
     /// Text arrived.
     Text,
 }
@@ -1359,16 +1964,16 @@ async fn read_answer<F, P>(
     skip_until: Option<&str>,
     activity: &tokio::sync::Notify,
     on_chunk: &mut F,
-    parse_line: P,
+    parser: &mut P,
 ) -> Result<Streamed, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
-    P: Fn(&str) -> Option<Parsed> + Send + Sync,
+    P: StreamParser,
 {
     let mut reader = BufReader::new(stdout);
     let mut bytes = Vec::new();
     let mut total_bytes: usize = 0;
-    let mut emitted = false;
+    let mut streamed = Streamed::Nothing;
     // Set only when the command prints WSL_SENTINEL; everything the
     // interactive shell emitted before it is profile noise, not output.
     let mut waiting_for_sentinel = skip_until.is_some();
@@ -1401,11 +2006,12 @@ where
         // The `+ 1` is the newline the reader strips, so a flood of blank
         // lines counts too.
         total_bytes = total_bytes.saturating_add(line.len() + 1);
-        // Blank lines reach the parser: they are paragraph breaks in a
-        // plain-text answer, and Claude's JSON parser drops them anyway.
-        match parse_line(&line) {
+        if streamed == Streamed::Nothing {
+            streamed = Streamed::Lines;
+        }
+        match parser.line(&line) {
             Some(Parsed::Text(text)) => {
-                emitted = true;
+                streamed = Streamed::Text;
                 on_chunk(text)?;
             }
             Some(Parsed::Error(message)) => return Err(message),
@@ -1414,10 +2020,8 @@ where
     }
     Ok(if waiting_for_sentinel {
         Streamed::NotStarted
-    } else if emitted {
-        Streamed::Text
     } else {
-        Streamed::Nothing
+        streamed
     })
 }
 
@@ -1651,6 +2255,53 @@ fn not_started_message(label: &str, stderr_tail: &[String]) -> String {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// Reads a CLI that prints plain text, for the tests of what both share.
+    struct PlainText;
+
+    impl StreamParser for PlainText {
+        fn line(&mut self, line: &str) -> Option<Parsed> {
+            Some(Parsed::Text(format!("{line}\n")))
+        }
+
+        fn end(&mut self, _clean: bool) -> Option<String> {
+            None
+        }
+    }
+
+    /// `run_to_end`, then the request's result.
+    async fn run_cli<F, P>(
+        cmd: &mut Command,
+        run: CliRun<'_>,
+        on_chunk: F,
+        parser: P,
+    ) -> Result<(), String>
+    where
+        F: FnMut(String) -> Result<(), String> + Send,
+        P: StreamParser,
+    {
+        let label = run.label;
+        run_to_end(cmd, run, on_chunk, parser).await?.outcome(label)
+    }
+
+    /// The events of a Codex answer with one message, `text`.
+    fn codex_answer(text: &str) -> [String; 4] {
+        [
+            r#"{"type":"thread.started","thread_id":"t"}"#.to_owned(),
+            r#"{"type":"turn.started"}"#.to_owned(),
+            codex_message(text),
+            CODEX_DONE.to_owned(),
+        ]
+    }
+
+    fn codex_message(text: &str) -> String {
+        let text = serde_json::to_string(text).unwrap();
+        format!(
+            r#"{{"type":"item.completed","item":{{"id":"item_0","type":"agent_message","text":{text}}}}}"#
+        )
+    }
+
+    const CODEX_DONE: &str = r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#;
 
     /// A stand-in for `wsl.exe`, used by every `wsl_exec` on this thread.
     #[derive(Clone)]
@@ -1894,20 +2545,33 @@ pub(super) mod tests {
         (guard, root)
     }
 
+    /// A memory of refused switches no other test shares.
+    fn no_refusals() -> &'static RefusedSwitches {
+        Box::leak(Box::new(RefusedSwitches::new()))
+    }
+
     /// A fake `codex` that keeps what it reads on stdin in `~/capture`, then answers.
     #[cfg(unix)]
-    const CAPTURING_CODEX: (&str, &str) = ("codex", "cat > \"$HOME/capture\"\necho 'The answer.'");
+    const CAPTURING_CODEX: (&str, &str) = (
+        "codex",
+        r#"cat > "$HOME/capture"
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"The answer."}}' \
+    '{"type":"turn.completed"}'"#,
+    );
 
     /// Ask the fake WSL's Codex one question; returns the result and the answer.
     #[cfg(unix)]
     async fn ask_codex_in_wsl(root: &std::path::Path) -> (Result<(), String>, String) {
         let clis = Clis {
+            request_id: 1,
+            search: false,
             found: CliConfig {
                 claude: CliMode::Unavailable,
                 codex: CliMode::Wsl,
                 codex_workdir: "/work".to_owned(),
             },
             native: native_command,
+            refused: no_refusals(),
         };
         let messages = [msg("user", "QUESTION-TEXT")];
         let mut chunks = Vec::new();
@@ -1923,7 +2587,7 @@ pub(super) mod tests {
             },
         )
         .await;
-        (result, chunks.concat())
+        (result.map(drop), chunks.concat())
     }
 
     /// The temp files a request left in the fake's `files` folder.
@@ -2115,9 +2779,10 @@ pub(super) mod tests {
                 chunks.push(text);
                 Ok(())
             },
-            parse_codex_line,
+            PlainText,
         )
-        .await;
+        .await
+        .and_then(|ended| ended.outcome("Test"));
         let left = std::fs::read_dir(&dir).unwrap().count();
         std::fs::remove_dir_all(&dir).unwrap();
         println!("{result:?} {chunks:?}, {left} file(s) left");
@@ -2367,15 +3032,17 @@ pub(super) mod tests {
 
     #[test]
     fn system_prompt_reaches_the_clis_unchanged() {
-        let prompt =
-            crate::ai::prompt::assemble(crate::ai::prompt::PromptKind::Chat { hints: true });
+        let prompt = crate::ai::prompt::assemble(crate::ai::prompt::PromptKind::Chat {
+            hints: true,
+            search: true,
+        });
         println!("system prompt: {} bytes", prompt.len());
         let codex = build_codex_input(&prompt, &[msg("user", "Where now?")]);
         assert!(
             codex.starts_with(&format!("{prompt}\n\n")),
             "Codex input does not open with the prompt"
         );
-        let args = claude_args(DEFAULT_CLAUDE_MODEL, &prompt);
+        let args = claude_args(DEFAULT_CLAUDE_MODEL, &prompt, false);
         let flags: Vec<usize> = args
             .iter()
             .enumerate()
@@ -2389,7 +3056,7 @@ pub(super) mod tests {
             flags.len()
         );
         assert_eq!(args.get(flags[0] + 1), Some(&prompt));
-        let script = claude_wsl_script(DEFAULT_CLAUDE_MODEL, &prompt);
+        let script = claude_wsl_script(DEFAULT_CLAUDE_MODEL, &prompt, false);
         assert!(
             script.contains(&shell_escape(&prompt)),
             "the WSL script does not carry the quoted prompt"
@@ -2445,6 +3112,15 @@ pub(super) mod tests {
 
     // ---------------- parse_claude_line ----------------
 
+    const CLAUDE_INIT: &str = r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[],"permissionMode":"dontAsk"}"#;
+
+    /// `line` as an answer without search reads it once Claude has started.
+    fn parse_claude_line(line: &str) -> Option<Parsed> {
+        let mut parser = ClaudeParser::new(1, false);
+        assert_eq!(parser.line(CLAUDE_INIT), None);
+        parser.line(line)
+    }
+
     #[test]
     fn parse_claude_line_extracts_text_delta() {
         let line = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"PONG"}}}"#;
@@ -2464,7 +3140,8 @@ pub(super) mod tests {
 
     #[test]
     fn parse_claude_line_ignores_system_and_assistant_frames() {
-        let system = r#"{"type":"system","subtype":"init","session_id":"x"}"#;
+        let system =
+            r#"{"type":"system","subtype":"init","session_id":"x","permissionMode":"dontAsk"}"#;
         let assistant = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"PONG"}]}}"#;
         assert_eq!(parse_claude_line(system), None);
         assert_eq!(parse_claude_line(assistant), None);
@@ -2651,27 +3328,46 @@ pub(super) mod tests {
 
     #[test]
     fn codex_args_add_one_image_token() {
-        let plain = codex_args("W", None);
+        let plain = codex_args("W", None, &[], false);
         assert_eq!(
             plain,
             [
-                "-a",
-                "never",
+                "-c",
+                "approval_policy=never",
                 "-s",
                 "read-only",
                 "--disable",
                 "shell_tool",
+                "-c",
+                "web_search=disabled",
+                "-c",
+                "features.view_image=false",
+                "-c",
+                "features.image_generation=false",
+                "-c",
+                "features.multi_agent=false",
+                "-c",
+                "features.apps=false",
+                "-c",
+                "features.plugins=false",
+                "-c",
+                "features.hooks=false",
+                "-c",
+                "features.goals=false",
+                "-c",
+                "agents.enabled=false",
                 "-C",
                 "W",
                 "exec",
                 "--skip-git-repo-check",
                 "--ephemeral",
-                "--ignore-user-config"
+                "--ignore-user-config",
+                "--json"
             ]
         );
         assert!(plain.iter().all(|arg| !arg.contains("--image")));
 
-        let with_image = codex_args("W", Some(r"C:\shots\a b.png"));
+        let with_image = codex_args("W", Some(r"C:\shots\a b.png"), &[], false);
         let (last, before) = with_image.split_last().unwrap();
         assert_eq!(before, plain.as_slice());
         assert_eq!(last, r"--image=C:\shots\a b.png");
@@ -2687,8 +3383,10 @@ pub(super) mod tests {
     #[test]
     fn codex_wsl_script_hands_the_image_over() {
         assert_eq!(
-            codex_wsl_script("/srv/work dir"),
-            "codex -a never -s read-only --disable shell_tool -C '/srv/work dir' exec --skip-git-repo-check --ephemeral --ignore-user-config"
+            codex_wsl_script("/srv/work dir", &CODEX_SWITCHES, false),
+            "codex '-c' 'approval_policy=never' '-s' 'read-only' \
+             '--disable' 'shell_tool' '-c' 'web_search=disabled' \
+             '-C' '/srv/work dir' 'exec' '--skip-git-repo-check' '--ephemeral' '--ignore-user-config' '--json'"
         );
 
         let prompt = r"C:\files\aigc-prompt-1.txt";
@@ -2717,7 +3415,7 @@ pub(super) mod tests {
     #[test]
     fn codex_runs_ephemeral() {
         for image in [None, Some(r"C:\shots\a b.png")] {
-            let args = codex_args("W", image);
+            let args = codex_args("W", image, &[], false);
             println!("{args:?}");
             assert_eq!(
                 args.iter().filter(|arg| *arg == "--ephemeral").count(),
@@ -2734,11 +3432,11 @@ pub(super) mod tests {
                 "{args:?}"
             );
 
-            let script = wsl_run_script(&codex_wsl_script("/srv/work dir"), "P", image);
+            let script = wsl_run_script(&codex_wsl_script("/srv/work dir", &[], false), "P", image);
             println!("{script}");
             assert_eq!(script.matches("--ephemeral").count(), 1, "{script}");
             assert!(
-                script.contains("--skip-git-repo-check --ephemeral"),
+                script.contains("'--skip-git-repo-check' '--ephemeral'"),
                 "{script}"
             );
         }
@@ -2756,7 +3454,7 @@ pub(super) mod tests {
     #[test]
     fn claude_children_are_locked_down() {
         let prompt = "You are Sage. It's $(x) `y`";
-        let args = claude_args("claude-haiku-4-5", prompt);
+        let args = claude_args("claude-haiku-4-5", prompt, false);
         println!("{args:?}");
         let after = |flag: &str| {
             let at = positions(&args, flag);
@@ -2772,10 +3470,11 @@ pub(super) mod tests {
         }
         assert_eq!(after("--permission-mode"), Some("dontAsk"));
         assert_eq!(after("--tools"), Some(""));
+        assert_eq!(after("--disallowedTools"), Some("mcp__*"));
         assert_eq!(after("--model"), Some("claude-haiku-4-5"));
         assert_eq!(after("--system-prompt"), Some(prompt));
 
-        let script = claude_wsl_script("claude-haiku-4-5", prompt);
+        let script = claude_wsl_script("claude-haiku-4-5", prompt, false);
         println!("{script}");
         assert!(script.starts_with("claude "), "{script}");
         for flag in [
@@ -2783,6 +3482,7 @@ pub(super) mod tests {
             "'--strict-mcp-config'",
             "'--permission-mode' 'dontAsk'",
             "'--tools' ''",
+            "'--disallowedTools' 'mcp__*'",
             "'--no-session-persistence'",
         ] {
             assert_eq!(script.matches(flag).count(), 1, "{flag} in {script}");
@@ -2793,7 +3493,7 @@ pub(super) mod tests {
     #[test]
     fn codex_children_are_locked_down() {
         for image in [None, Some(r"C:\shots\a b.png")] {
-            let args = codex_args("W", image);
+            let args = codex_args("W", image, &[], false);
             println!("{args:?}");
             let exec = positions(&args, "exec");
             assert_eq!(exec.len(), 1, "{args:?}");
@@ -2808,12 +3508,12 @@ pub(super) mod tests {
             assert_eq!(ignore.len(), 1, "{args:?}");
             assert!(ignore[0] > exec[0], "--ignore-user-config must follow exec");
 
-            let script = wsl_run_script(&codex_wsl_script("/srv/work dir"), "P", image);
+            let script = wsl_run_script(&codex_wsl_script("/srv/work dir", &[], false), "P", image);
             println!("{script}");
-            assert_eq!(script.matches(" exec ").count(), 1, "{script}");
-            let (before, after) = script.split_once(" exec ").unwrap();
+            assert_eq!(script.matches(" 'exec' ").count(), 1, "{script}");
+            let (before, after) = script.split_once(" 'exec' ").unwrap();
             assert_eq!(
-                before.matches("--disable shell_tool").count(),
+                before.matches("'--disable' 'shell_tool'").count(),
                 1,
                 "{script}"
             );
@@ -2823,22 +3523,995 @@ pub(super) mod tests {
         }
     }
 
+    /// Nobody asked for a search, so none may be sent: Codex searches unless it
+    /// is told not to, and Claude has no tool to search with.
+    #[test]
+    fn no_request_searches_unasked() {
+        let codex = codex_args("W", None, &[], false);
+        let script = codex_wsl_script("W", &[], false);
+        let claude = claude_args(DEFAULT_CLAUDE_MODEL, "P", false);
+        let claude_script = claude_wsl_script(DEFAULT_CLAUDE_MODEL, "P", false);
+        println!("{codex:?}\n{script}\n{claude:?}\n{claude_script}");
+        let at = positions(&codex, "web_search=disabled");
+        assert_eq!(at.len(), 1);
+        assert_eq!(codex.get(at[0] - 1).map(String::as_str), Some("-c"));
+        assert!(at[0] < positions(&codex, "exec")[0]);
+        assert_eq!(script.matches("'-c' 'web_search=disabled'").count(), 1);
+        for line in [
+            codex.join(" "),
+            script.clone(),
+            claude.join(" "),
+            claude_script,
+        ] {
+            for word in ["live", "cached", "--search", "WebSearch", "WebFetch"] {
+                assert!(!line.contains(word), "{word} in {line}");
+            }
+        }
+        // The same words in both modes: none needs an escape here.
+        assert_eq!(
+            script.replace('\'', ""),
+            format!("codex {}", codex.join(" "))
+        );
+    }
+
+    /// A searching Codex asks the index, never the live web, and gets nothing
+    /// else, in both modes.
+    #[test]
+    fn a_searching_codex_gets_only_the_index() {
+        let args = codex_args("W", None, &[], true);
+        let line = args.join(" ");
+        println!("{line}");
+        assert_eq!(line.matches("-c web_search=cached ").count(), 1);
+        assert_eq!(line.matches("web_search").count(), 1);
+        assert!(!line.contains("live") && !line.contains("--search"));
+        assert_eq!(
+            line.replace("=cached", "=disabled"),
+            codex_args("W", None, &[], false).join(" ")
+        );
+        assert_eq!(
+            codex_wsl_script("W", &[], true).replace('\'', ""),
+            format!("codex {line}")
+        );
+    }
+
+    /// A searching request gets its one tool and no other, in both modes.
+    #[test]
+    fn a_searching_claude_gets_only_the_search() {
+        let args = claude_args(DEFAULT_CLAUDE_MODEL, "P", true);
+        let line = args.join(" ");
+        println!("{line}");
+        assert!(
+            line.contains(" --tools WebSearch --allowedTools WebSearch --disallowedTools mcp__* ")
+        );
+        assert_eq!(line.matches("WebSearch").count(), 2);
+        assert!(!line.contains("WebFetch") && !args.contains(&String::new()));
+        let plain = claude_args(DEFAULT_CLAUDE_MODEL, "P", false);
+        let others = |args: &[String]| -> Vec<String> {
+            let mut args = args.to_vec();
+            args.retain(|arg| !["WebSearch", "--allowedTools", ""].contains(&arg.as_str()));
+            args
+        };
+        assert_eq!(others(&args), others(&plain), "nothing else differs");
+        assert_eq!(
+            claude_wsl_script(DEFAULT_CLAUDE_MODEL, "P", true).replace('\'', ""),
+            format!("claude {line}")
+        );
+    }
+
+    /// Only Codex's refusal of a switch that may be left out names one: not a
+    /// warning about it, another error, or a setting that must stay.
+    #[test]
+    fn only_a_refusal_names_a_switch() {
+        let refusal = |name: &str| {
+            format!(
+                "Error: unknown configuration field `{name}` for -c/--config. \
+                 Use a dedicated flag."
+            )
+        };
+        for name in CODEX_SWITCHES {
+            let tail = ["WARNING: proceeding".to_owned(), refusal(name)];
+            assert_eq!(refused_switch(&tail), Some(name));
+        }
+        for line in [
+            refusal("web_search"),
+            refusal("features.shell_tool"),
+            refusal("features.invented"),
+            refusal("features.hooks.more"),
+            "Warning: -c/--config for agents.enabled is deprecated.".to_owned(),
+            "ERROR: unexpected status 401 Unauthorized, features.hooks".to_owned(),
+            "Error: unknown configuration field `features.hooks".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(refused_switch(std::slice::from_ref(&line)), None, "{line}");
+        }
+    }
+
+    /// What a Codex that no longer knows `agents.enabled` says: it takes the
+    /// name for one of the user's agents and never repeats it.
+    const UNNAMED_REFUSAL: &str = "Error loading config.toml: invalid type: boolean `false`, \
+        expected struct AgentRoleToml\nin `agents`";
+
+    /// That error stands for the one switch under `agents`, and only whole.
+    #[test]
+    fn a_config_error_in_agents_is_a_refusal_of_that_switch() {
+        let tail = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            refused_switch(&tail(UNNAMED_REFUSAL)),
+            Some("agents.enabled")
+        );
+        for text in [
+            "Error loading config.toml: invalid type: boolean `false`",
+            "in `agents`",
+            "Error loading config.toml: invalid type: boolean `false`\nin `features`",
+            "Error loading config.toml: invalid type: boolean `false`\nin `agents.reviewer`",
+            "Error loading rules:\nin `agents`",
+        ] {
+            assert_eq!(refused_switch(&tail(text)), None, "{text}");
+        }
+    }
+
+    /// The request goes out again without it, and keeps the other seven.
+    #[tokio::test]
+    async fn a_config_error_in_agents_does_not_cost_the_answer() {
+        for mode in BOTH_MODES {
+            let codex = Picky {
+                refuses: vec![("agents.enabled", UNNAMED_REFUSAL.to_owned())],
+                first: None,
+            };
+            let run = PickyRun::new("agents", mode, &codex);
+            let (result, shown) = run.ask().await;
+            assert_eq!(result, Ok(()), "{mode:?}");
+            assert_eq!(shown.trim(), "Go north.", "{mode:?}");
+            let (_, others) = CODEX_SWITCHES.split_last().unwrap();
+            assert_eq!(
+                run.starts(),
+                [CODEX_SWITCHES.to_vec(), others.to_vec()],
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_switch_is_kept_once() {
+        let refused = no_refusals();
+        assert!(refused.add("features.hooks"));
+        assert!(!refused.add("features.hooks"), "told twice");
+        assert_eq!(refused.list(), ["features.hooks"]);
+    }
+
+    thread_local! {
+        /// The stand-in Codex `picky_native` runs on this test's thread.
+        static PICKY: std::cell::RefCell<std::path::PathBuf> = std::cell::RefCell::default();
+    }
+
+    thread_local! {
+        /// The file `typing_native` prints on this test's thread.
+        static TYPED: std::cell::RefCell<std::path::PathBuf> = std::cell::RefCell::default();
+    }
+
+    /// A stand-in for either CLI that prints the file in `TYPED`.
+    fn typing_native(_name: &str) -> std::process::Command {
+        let file = TYPED.with_borrow(Clone::clone);
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("cmd.exe");
+            cmd.raw_arg(format!("/d /c type \"{}\"& rem ", file.display()));
+            cmd
+        }
+        #[cfg(unix)]
+        {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", "cat \"$0\""]).arg(file);
+            cmd
+        }
+    }
+
+    /// Ask `cli`, which is on the PATH or in WSL and prints `lines`, one
+    /// question; returns the result and the text shown.
+    async fn ask_typing(
+        cli: &str,
+        mode: CliMode,
+        search: bool,
+        lines: &[&str],
+    ) -> (Result<(), String>, String) {
+        let (result, shown) = findings_typing(cli, mode, search, lines).await;
+        (result.map(drop), shown)
+    }
+
+    /// `ask_typing`, with what the search found.
+    async fn findings_typing(
+        cli: &str,
+        mode: CliMode,
+        search: bool,
+        lines: &[&str],
+    ) -> (Result<SearchFindings, String>, String) {
+        // Two tests may ask at the same time.
+        static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let asked = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("typing-{cli}-{asked}");
+        let root = fresh_dir(&name);
+        let file = root.join("stream");
+        std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+        let shell = file.display();
+        let _wsl = (mode == CliMode::Wsl).then(|| {
+            install_fake_wsl(
+                &name,
+                &format!("cat >/dev/null; echo {WSL_SENTINEL}; cat '{shell}'"),
+                &format!("findstr . >nul\r\necho {WSL_SENTINEL}\r\ntype \"{shell}\""),
+            )
+        });
+        TYPED.set(file);
+        let clis = Clis {
+            request_id: 1,
+            search,
+            found: CliConfig {
+                claude: mode,
+                codex: mode,
+                codex_workdir: "work".to_owned(),
+            },
+            native: typing_native,
+            refused: no_refusals(),
+        };
+        let mut shown = String::new();
+        let on_chunk = |text: String| {
+            shown.push_str(&text);
+            Ok(())
+        };
+        let messages = [msg("user", "QUESTION-TEXT")];
+        let dir = Some(root.as_path());
+        let result = match cli {
+            "claude" => {
+                let model = DEFAULT_CLAUDE_MODEL;
+                stream_claude(&clis, model, "S", &messages, None, dir, on_chunk).await
+            }
+            _ => stream_codex(&clis, "S", &messages, dir, None, on_chunk).await,
+        };
+        std::fs::remove_dir_all(&root).unwrap();
+        println!("{mode:?}: {result:?} {shown:?}");
+        (result, shown)
+    }
+
+    fn picky_native(name: &str) -> std::process::Command {
+        assert_eq!(name, "codex");
+        let file = PICKY.with_borrow(Clone::clone);
+        // Run by `sh`, not executed itself: see `install_fake_wsl`.
+        if cfg!(windows) {
+            return std::process::Command::new(file);
+        }
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg(file);
+        cmd
+    }
+
+    /// What a stand-in Codex does: it ends with the error `says` when its
+    /// arguments hold `when`, for the first such pair, else answers.
+    struct Picky {
+        refuses: Vec<(&'static str, String)>,
+        /// Prints this before it looks at its arguments.
+        first: Option<&'static str>,
+    }
+
+    impl Picky {
+        fn refusing(names: &[&'static str]) -> Self {
+            let says =
+                |name| format!("Error: unknown configuration field `{name}` for -c/--config.");
+            Self {
+                refuses: names.iter().map(|name| (*name, says(*name))).collect(),
+                first: None,
+            }
+        }
+
+        /// The stand-in as a `sh` script. It wants the screenshot to exist and
+        /// the question on stdin.
+        fn unix(&self, starts: &str) -> String {
+            use std::fmt::Write as _;
+            let mut body = format!("printf '%s\\n' \"$*\" >> '{starts}'\n");
+            if let Some(text) = self.first {
+                writeln!(body, "printf '%s\\n' '{text}'").unwrap();
+            }
+            for (when, says) in &self.refuses {
+                writeln!(
+                    body,
+                    "case \"$*\" in *'{when}'*) printf '%s\\n' '{says}' >&2; exit 1;; esac"
+                )
+                .unwrap();
+            }
+            body + "for last; do :; done\n[ -f \"${last#--image=}\" ] || exit 4\n\
+                    grep -q QUESTION-TEXT || exit 3\n"
+                + &format!(
+                    "printf '%s\\n' '{}' '{CODEX_DONE}'\n",
+                    codex_message("Go north.")
+                )
+        }
+
+        /// The stand-in as a batch file. `args` puts its arguments on a pipe or
+        /// in a file; `answer` ends it.
+        fn windows(&self, args: &str, starts: &str, answer: &str) -> String {
+            use std::fmt::Write as _;
+            let mut body = format!("{args}>>\"{starts}\"\r\n");
+            if let Some(text) = self.first {
+                write!(body, "echo {text}\r\n").unwrap();
+            }
+            for (when, says) in &self.refuses {
+                let says = says.replace('\n', "& >&2 echo ");
+                write!(
+                    body,
+                    "{args}|findstr /c:\"{when}\" >nul && (>&2 echo {says}& exit /b 1)\r\n"
+                )
+                .unwrap();
+            }
+            body + answer
+        }
+    }
+
+    /// "Go north." as a batch file prints it.
+    fn batch_answer() -> String {
+        format!(
+            "echo {}\r\necho {CODEX_DONE}\r\n",
+            codex_message("Go north.")
+        )
+    }
+
+    /// A request to a stand-in Codex on the PATH or in WSL, and what it left.
+    struct PickyRun {
+        wsl: Option<FakeWslGuard>,
+        root: std::path::PathBuf,
+        clis: Clis,
+    }
+
+    impl PickyRun {
+        fn new(name: &str, mode: CliMode, codex: &Picky) -> Self {
+            let name = format!("picky-{name}-{mode:?}");
+            let (wsl, root) = if mode == CliMode::Wsl {
+                Self::in_wsl(&name, codex)
+            } else {
+                let root = fresh_dir(&name);
+                let starts = root.join("starts").display().to_string();
+                let (file, body) = if cfg!(windows) {
+                    let answer = format!(
+                        "findstr QUESTION-TEXT >nul || exit /b 3\r\n{}",
+                        batch_answer()
+                    );
+                    let body = codex.windows("echo %*", &starts, &answer);
+                    ("codex.cmd", format!("@echo off\r\n{body}"))
+                } else {
+                    ("codex", codex.unix(&starts))
+                };
+                std::fs::write(root.join(file), body).unwrap();
+                std::fs::create_dir(root.join("files")).unwrap();
+                PICKY.set(root.join(file));
+                (None, root)
+            };
+            let clis = Clis {
+                request_id: 1,
+                search: false,
+                found: CliConfig {
+                    claude: CliMode::Unavailable,
+                    codex: mode,
+                    codex_workdir: "work".to_owned(),
+                },
+                native: picky_native,
+                refused: no_refusals(),
+            };
+            Self { wsl, root, clis }
+        }
+
+        /// On Unix the script runs in a real `bash`; on Windows the fake looks
+        /// for the arguments in the script it is given.
+        #[cfg(unix)]
+        fn in_wsl(name: &str, codex: &Picky) -> (Option<FakeWslGuard>, std::path::PathBuf) {
+            let starts = std::env::temp_dir()
+                .join(format!("aigc-test-fake-wsl-{name}-{}", std::process::id()))
+                .join("starts");
+            let body = codex.unix(&starts.display().to_string());
+            let (fake, root) = install_profiled_wsl(name, "", &[("codex", &body)]);
+            (Some(fake), root)
+        }
+
+        #[cfg(windows)]
+        fn in_wsl(name: &str, codex: &Picky) -> (Option<FakeWslGuard>, std::path::PathBuf) {
+            let root = std::env::temp_dir()
+                .join(format!("aigc-test-fake-wsl-{name}-{}", std::process::id()));
+            let script = root.join("script").display().to_string();
+            let starts = root.join("starts").display().to_string();
+            let body = codex.windows(&format!("type \"{script}\""), &starts, &batch_answer());
+            let fake = install_fake_wsl(
+                name,
+                "",
+                &format!(
+                    "findstr . >\"{script}\"\r\necho {WSL_SENTINEL}\r\n>&2 echo {WSL_SENTINEL}\r\n{body}"
+                ),
+            );
+            std::fs::create_dir(root.join("files")).unwrap();
+            (Some(fake), root)
+        }
+
+        /// Ask one question with a screenshot; returns the result and the text
+        /// shown, once no file is left of it.
+        async fn ask(&self) -> (Result<(), String>, String) {
+            let mut shown = String::new();
+            let files = self.root.join("files");
+            let result = stream_codex(
+                &self.clis,
+                "SYSTEM-TEXT",
+                &[msg("user", "QUESTION-TEXT")],
+                Some(&files),
+                Some(b"PNG"),
+                |text| {
+                    shown.push_str(&text);
+                    Ok(())
+                },
+            )
+            .await;
+            println!("{result:?} {shown:?}");
+            assert_eq!(
+                std::fs::read_dir(files).unwrap().count(),
+                0,
+                "a file is left"
+            );
+            (result.map(drop), shown)
+        }
+
+        /// The settings each start got turned off, one list per start.
+        fn starts(&self) -> Vec<Vec<&'static str>> {
+            let starts = std::fs::read_to_string(self.root.join("starts")).unwrap();
+            println!("{starts}");
+            starts
+                .lines()
+                .map(|line| {
+                    for kept in ["web_search=disabled", "shell_tool", "--image="] {
+                        assert!(line.contains(kept), "no {kept} in {line}");
+                    }
+                    CODEX_SWITCHES
+                        .into_iter()
+                        .filter(|name| line.contains(&format!("{name}=false")))
+                        .collect()
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for PickyRun {
+        fn drop(&mut self) {
+            // The WSL guard deletes its own folder.
+            if self.wsl.is_none() {
+                crate::util::log_if_err(
+                    "remove the test's Codex",
+                    std::fs::remove_dir_all(&self.root),
+                );
+            }
+        }
+    }
+
+    const BOTH_MODES: [CliMode; 2] = [CliMode::Native, CliMode::Wsl];
+
+    /// An update that drops two switches costs two unseen starts, once: the
+    /// question is answered, and the next one is not refused again.
+    #[tokio::test]
+    async fn a_refused_switch_does_not_cost_the_answer() {
+        for mode in BOTH_MODES {
+            let codex = Picky::refusing(&["features.hooks", "features.goals"]);
+            let run = PickyRun::new("two", mode, &codex);
+            for _ in 0..2 {
+                let (result, shown) = run.ask().await;
+                assert_eq!(result, Ok(()), "{mode:?}");
+                assert_eq!(shown.trim(), "Go north.", "{mode:?}");
+            }
+            let without = |gone: &[&str]| {
+                let mut names = CODEX_SWITCHES.to_vec();
+                names.retain(|name| !gone.contains(name));
+                names
+            };
+            let both = without(&["features.hooks", "features.goals"]);
+            assert_eq!(both.len(), 6);
+            assert_eq!(
+                run.starts(),
+                [
+                    without(&[]),
+                    without(&["features.hooks"]),
+                    both.clone(),
+                    both
+                ],
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// A Codex that knows none of the switches is started nine times and still
+    /// told not to search or run commands (`starts` checks every line).
+    #[tokio::test]
+    async fn every_switch_can_be_refused_but_not_the_search_one() {
+        for mode in BOTH_MODES {
+            let run = PickyRun::new("all", mode, &Picky::refusing(&CODEX_SWITCHES));
+            let (result, shown) = run.ask().await;
+            assert_eq!(result, Ok(()), "{mode:?}");
+            assert_eq!(shown.trim(), "Go north.", "{mode:?}");
+            let sent: Vec<usize> = run.starts().iter().map(Vec::len).collect();
+            assert_eq!(sent, [8, 7, 6, 5, 4, 3, 2, 1, 0], "{mode:?}");
+        }
+    }
+
+    /// With every switch in place a step of a new kind is only logged. With one
+    /// left out it may be what the switch held back, so it ends the request.
+    #[tokio::test]
+    async fn a_new_step_ends_the_request_once_a_switch_is_missing() {
+        for mode in BOTH_MODES {
+            let codex = Picky {
+                refuses: Vec::new(),
+                first: Some(r#"{"type":"item.started","item":{"type":"invented_kind"}}"#),
+            };
+            let run = PickyRun::new("new-step", mode, &codex);
+            let (result, shown) = run.ask().await;
+            assert_eq!((result, shown.trim()), (Ok(()), "Go north."), "{mode:?}");
+
+            assert!(run.clis.refused.add("features.hooks"));
+            let (result, shown) = run.ask().await;
+            let error = "Stopped: Codex used a tool this version of Sage does not know. \
+                         An update of Sage or another provider helps.";
+            assert_eq!(
+                (result, shown.trim()),
+                (Err(error.to_owned()), ""),
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// A refusal that is not of a switch, or that comes after output, even an
+    /// event without text, is the error the user sees; Codex is not started
+    /// again and forgets nothing.
+    #[tokio::test]
+    async fn any_other_refusal_is_shown_and_starts_nothing_again() {
+        let picky = |when, says: &str, first| Picky {
+            refuses: vec![(when, says.to_owned())],
+            first,
+        };
+        let unknown =
+            |name| format!("Error: unknown configuration field `{name}` for -c/--config.");
+        let shell = "Error: Unknown feature flag: shell_tool";
+        for mode in BOTH_MODES {
+            for (label, codex) in [
+                ("search", Picky::refusing(&["web_search"])),
+                ("shell", picky("shell_tool", shell, None)),
+                (
+                    "unlisted",
+                    picky("exec", &unknown("features.invented"), None),
+                ),
+                (
+                    "late",
+                    picky(
+                        "exec",
+                        &unknown("features.hooks"),
+                        Some(r#"{"type":"turn.started"}"#),
+                    ),
+                ),
+            ] {
+                let says = codex.refuses[0].1.clone();
+                let run = PickyRun::new(label, mode, &codex);
+                let (result, text) = run.ask().await;
+                assert_eq!(result, Err(format!("Codex CLI failed: {says}")), "{label}");
+                assert_eq!(text, "", "{label} {mode:?}");
+                assert_eq!(run.starts(), [CODEX_SWITCHES.to_vec()], "{label} {mode:?}");
+                assert!(run.clis.refused.list().is_empty(), "{label} {mode:?}");
+            }
+        }
+    }
+
+    /// Stop, or the total time limit, may come while Codex runs for the second
+    /// time: dropping the request ends that process and deletes its files.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_dropped_after_a_refusal_leaves_nothing() {
+        let run = PickyRun::new(
+            "drop",
+            CliMode::Native,
+            &Picky::refusing(&["features.hooks"]),
+        );
+        let pid_file = run.root.join("pid");
+        let codex = run.root.join("codex");
+        let body = std::fs::read_to_string(&codex).unwrap();
+        let hang = format!("echo $$ > '{}'; exec sleep 60\n", pid_file.display());
+        let (before, _answer) = body.rsplit_once("printf").unwrap();
+        std::fs::write(&codex, format!("{before}{hang}")).unwrap();
+        let files = run.root.join("files");
+        let started = async {
+            loop {
+                let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+                if pid.ends_with('\n') {
+                    break pid.trim().to_owned();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let pid = tokio::select! {
+            (result, _) = run.ask() => panic!("the request ended: {result:?}"),
+            pid = tokio::time::timeout(std::time::Duration::from_secs(30), started) => pid.unwrap(),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runs(&pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!runs(&pid), "Codex outlived its request");
+        assert_eq!(run.starts().len(), 2);
+        assert_eq!(
+            std::fs::read_dir(files).unwrap().count(),
+            0,
+            "a file is left"
+        );
+    }
+
+    // ---------------- what Claude's stream may hold ----------------
+
+    const SEARCH_INIT: &str = r#"{"type":"system","subtype":"init","tools":["WebSearch"],"mcp_servers":[],"permissionMode":"dontAsk"}"#;
+    const NORTH: &str = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Go north."}}}"#;
+    const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false}"#;
+
+    /// An `assistant` frame that uses `tool`, below another one if `nested`.
+    fn tool_use(kind: &str, tool: &str, nested: bool) -> String {
+        let parent = if nested { "\"toolu_1\"" } else { "null" };
+        format!(
+            r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"content":[{{"type":"text","text":"x"}},{{"type":"{kind}","id":"toolu_2","name":"{tool}","input":{{"query":"invented boss"}}}}]}}}}"#
+        )
+    }
+
+    /// The first error `lines` end in, read by an answer with or without
+    /// search whose CLI then exits well; none if they are an answer.
+    fn claude_error(search: bool, lines: &[&str]) -> Option<String> {
+        let mut parser = ClaudeParser::new(1, search);
+        for line in lines {
+            if let Some(Parsed::Error(message)) = parser.line(line) {
+                return Some(message);
+            }
+        }
+        parser.end(true)
+    }
+
+    /// What Claude 2.1 printed for a searched answer an invented provider gave,
+    /// without the fields nothing reads. Its search is one top-level tool use:
+    /// the search's own step does not show.
+    const CLAUDE_SEARCHED: [&str; 10] = [
+        r#"{"type":"system","subtype":"ui_invalidate","event":"ui.render"}"#,
+        r#"{"type":"system","subtype":"init","tools":["WebSearch"],"mcp_servers":[],"model":"claude-haiku-4-5","permissionMode":"dontAsk","slash_commands":["compact"],"output_style":"default"}"#,
+        r#"{"type":"system","subtype":"status","status":"requesting"}"#,
+        r#"{"type":"stream_event","event":{"type":"message_start","message":{"role":"assistant","content":[]}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I will look that up."}},"parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"WebSearch","input":{"query":"foo boss weakness"}}]},"parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"Web search results"}]},"parent_tool_use_id":null,"tool_use_result":{"query":"foo boss weakness","results":[{"tool_use_id":"srvtoolu_1","content":[{"title":"Foo guide","url":"https://example.com/foo"},{"title":"Foo wiki","url":"https://example.org/wiki/foo"}]},"Foo is weak to fire."],"searchCount":1}}"#,
+        r#"{"type":"stream_event","event":{"type":"message_start","message":{"role":"assistant","content":[]}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Go north."}},"parent_tool_use_id":null}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"Go north."}"#,
+    ];
+
+    #[test]
+    fn claude_answers_in_the_shape_it_really_prints() {
+        let shown = |search: bool, lines: &[&str]| {
+            let mut parser = ClaudeParser::new(1, search);
+            let mut shown = String::new();
+            for line in lines {
+                match parser.line(line) {
+                    Some(Parsed::Text(text)) => shown.push_str(&text),
+                    other => assert_eq!(other, None, "{line}"),
+                }
+            }
+            assert_eq!(parser.end(true), None);
+            shown
+        };
+        let searched = shown(true, &CLAUDE_SEARCHED);
+        assert_eq!(searched, "I will look that up.\n\nGo north.");
+
+        let init = CLAUDE_SEARCHED[1].replace("\"WebSearch\"", "");
+        let plain = [CLAUDE_SEARCHED[0], &init, CLAUDE_SEARCHED[2]];
+        let plain = [&plain, &CLAUDE_SEARCHED[7..]].concat();
+        assert_eq!(shown(false, &plain), "Go north.");
+    }
+
+    /// What `lines` tell of a search, and that they end no request.
+    fn findings_of(mut parser: impl StreamParser, lines: &[&str]) -> SearchFindings {
+        for line in lines {
+            let parsed = parser.line(line);
+            assert!(!matches!(parsed, Some(Parsed::Error(_))), "{line}");
+        }
+        let found = parser.found();
+        println!("{found:?}");
+        found
+    }
+
+    fn found(queries: &[&str], pages: &[(&str, &str)], failed: bool) -> SearchFindings {
+        SearchFindings {
+            queries: queries.iter().map(|query| (*query).to_owned()).collect(),
+            sources: pages
+                .iter()
+                .map(|(title, url)| ((*title).to_owned(), (*url).to_owned()))
+                .collect(),
+            failed,
+        }
+    }
+
+    const GUIDE: (&str, &str) = ("Foo guide", "https://example.com/foo");
+    const WIKI: (&str, &str) = ("Foo wiki", "https://example.org/wiki/foo");
+
+    #[test]
+    fn claude_tells_what_it_searched() {
+        let claude =
+            |search: bool, lines: &[&str]| findings_of(ClaudeParser::new(1, search), lines);
+        let (asked, result) = (CLAUDE_SEARCHED[5], CLAUDE_SEARCHED[6]);
+        let both = found(&["foo boss weakness"], &[GUIDE, WIKI], false);
+        assert_eq!(claude(true, &CLAUDE_SEARCHED), both);
+
+        // A nested step repeats what the search itself reports.
+        let nested = |line: &str| {
+            line.replace(
+                "\"parent_tool_use_id\":null",
+                "\"parent_tool_use_id\":\"toolu_1\"",
+            )
+        };
+        let nested_step = nested(asked).replace("WebSearch", "web_search");
+        let lines = [SEARCH_INIT, &nested_step, &nested(result)];
+        assert_eq!(claude(true, &lines), SearchFindings::default());
+
+        let unasked = claude(false, &[CLAUDE_INIT, result]);
+        assert_eq!(unasked, SearchFindings::default(), "nobody asked for it");
+
+        let failed = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"Web search results"}]},"parent_tool_use_id":null,"tool_use_result":{"query":"foo boss weakness","results":["Web search error: unavailable","I could not search."],"searchCount":0}}"#;
+        let refused = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","is_error":true,"content":"no"}]},"parent_tool_use_id":null,"tool_use_result":"Error: no"}"#;
+        for line in [failed, refused] {
+            assert_eq!(
+                claude(true, &[SEARCH_INIT, asked, line]),
+                found(&["foo boss weakness"], &[], true),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_tells_what_it_searched() {
+        let codex = |search: bool, lines: &[&str]| findings_of(CodexParser::new(1, search), lines);
+        for lines in CODEX_SEARCHED {
+            let once = found(&["foo boss weakness"], &[GUIDE], false);
+            assert_eq!(codex(true, lines), once);
+        }
+        let started = CODEX_SEARCHED[0][2].replace("item.completed", "item.started");
+        assert_eq!(codex(true, &[&started]), SearchFindings::default());
+
+        // A search that failed before it began has no step of its own.
+        for (step, failed) in [("item.completed", true), ("item.started", false)] {
+            let line = format!(
+                r#"{{"type":"{step}","item":{{"type":"tool_call","tool":"webrun","query":"foo"}}}}"#
+            );
+            assert_eq!(codex(true, &[&line]), found(&[], &[], failed), "{line}");
+        }
+        let script = r#"{"type":"item.completed","item":{"type":"tool_call","tool":"exec"}}"#;
+        assert_eq!(codex(true, &[script]), SearchFindings::default());
+
+        // What a step reports as its query is an address, or a part of one
+        // query, unless it is a plain search.
+        for (query, action, queries) in [
+            (
+                "https://example.com/foo",
+                r#"{"type":"open_page","url":"https://example.com/foo"}"#,
+                &[][..],
+            ),
+            (
+                "'fire' in https://example.com/foo",
+                r#"{"type":"find_in_page","url":"https://example.com/foo","pattern":"fire"}"#,
+                &[],
+            ),
+            (
+                "foo boss ...",
+                r#"{"type":"search","queries":["foo boss","foo fire"]}"#,
+                &["foo boss", "foo fire"],
+            ),
+            (
+                "foo",
+                r#"{"type":"search","query":"foo","queries":[]}"#,
+                &["foo"],
+            ),
+        ] {
+            let line = format!(
+                r#"{{"type":"item.completed","item":{{"type":"web_search","query":"{query}","action":{action}}}}}"#
+            );
+            assert_eq!(codex(true, &[&line]), found(queries, &[], false), "{line}");
+        }
+    }
+
+    /// What a CLI found reaches the caller with the answer, however the CLI is
+    /// installed.
+    #[tokio::test]
+    async fn a_searched_answer_brings_what_was_found() {
+        let codex = [CODEX_SEARCHED[1], &[CODEX_DONE]].concat();
+        for mode in BOTH_MODES {
+            let (result, shown) = findings_typing("claude", mode, true, &CLAUDE_SEARCHED).await;
+            let both = found(&["foo boss weakness"], &[GUIDE, WIKI], false);
+            assert_eq!(result, Ok(both));
+            assert_eq!(shown, "I will look that up.\n\nGo north.");
+
+            let (result, shown) = findings_typing("codex", mode, true, &codex).await;
+            let one = found(&["foo boss weakness"], &[GUIDE], false);
+            assert_eq!((result, shown.as_str()), (Ok(one), "Go north."));
+        }
+    }
+
+    /// Whatever Claude does that the request did not ask for ends it, with a
+    /// text that names it.
+    #[test]
+    fn claude_is_stopped_when_it_leaves_its_limits() {
+        let mode = |mode: &str| CLAUDE_INIT.replace("dontAsk", mode);
+        let status = r#"{"type":"system","subtype":"status"}"#;
+        let started = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Read"}}}"#;
+        let user = r#"{"type":"user","message":{"content":[]}}"#;
+        let bash = tool_use("tool_use", "Bash", false);
+        let search = tool_use("tool_use", "WebSearch", false);
+        let fetch = tool_use("tool_use", "WebFetch", false);
+        let own_step = tool_use("server_tool_use", "web_search", false);
+        let nested = tool_use("tool_use", "Bash", true);
+        let nested_step = tool_use("server_tool_use", "web_search", true);
+        let (auto, later) = (mode("auto"), mode("plan"));
+        let no_mode = CLAUDE_INIT.replace("permissionMode", "other");
+        let early = "answered before";
+        for (search, lines, named) in [
+            (false, &[auto.as_str(), NORTH][..], "(auto)"),
+            (false, &[no_mode.as_str(), NORTH], "(no name)"),
+            (false, &[CLAUDE_INIT, NORTH, &later], "(plan)"),
+            (false, &[status, NORTH, CLAUDE_INIT], early),
+            (false, &[&bash], early),
+            (false, &[user], early),
+            (false, &[RESULT], early),
+            (false, &[status], "did not report"),
+            (false, &[CLAUDE_INIT, &bash], "(Bash)"),
+            (false, &[CLAUDE_INIT, started], "(Read)"),
+            (false, &[CLAUDE_INIT, &search], "(WebSearch)"),
+            (false, &[CLAUDE_INIT, &nested_step], "(web_search)"),
+            (true, &[SEARCH_INIT, &fetch], "(WebFetch)"),
+            (true, &[SEARCH_INIT, &own_step], "(web_search)"),
+            (true, &[SEARCH_INIT, &search, &nested], "(Bash)"),
+        ] {
+            let error = claude_error(search, lines);
+            println!("search {search}: {error:?}");
+            let error = error.unwrap();
+            assert!(
+                error.starts_with("Stopped: ") && error.contains(named),
+                "{named}: {error}"
+            );
+        }
+    }
+
+    /// A tool or server nobody asked for that is only listed, a search with its
+    /// own step, and lines that are no frames, cost no answer.
+    #[test]
+    fn claude_is_not_stopped_for_what_it_lists() {
+        let listed = CLAUDE_INIT
+            .replace("\"tools\":[]", "\"tools\":[\"Invented\"]")
+            .replace(
+                "[],\"perm",
+                "[{\"name\":\"invented\",\"status\":\"connected\"}],\"perm",
+            );
+        assert_eq!(listed.matches("nvented").count(), 2);
+        let search = tool_use("tool_use", "WebSearch", false);
+        let step = tool_use("server_tool_use", "web_search", true);
+        let status = r#"{"type":"system","subtype":"status"}"#;
+        for (search, lines) in [
+            (false, &["a banner", status, &listed, NORTH, RESULT][..]),
+            (true, &[SEARCH_INIT, &search, &step, NORTH, RESULT]),
+        ] {
+            assert_eq!(claude_error(search, lines), None);
+        }
+    }
+
+    /// Claude's own reason wins, also when it failed before it started; one
+    /// that failed without a reason leaves it to stderr.
+    #[test]
+    fn a_claude_that_fails_before_init_gives_its_own_reason() {
+        let failed =
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Please log in."}"#;
+        assert_eq!(
+            claude_error(false, &[failed]).as_deref(),
+            Some("Please log in.")
+        );
+        let mut parser = ClaudeParser::new(1, false);
+        assert_eq!(parser.line(r#"{"type":"system","subtype":"status"}"#), None);
+        assert_eq!(parser.end(false), None);
+        assert_eq!(claude_error(false, &["a banner"]), None, "it said nothing");
+    }
+
+    /// The messages around a search are paragraphs of their own, a nested one
+    /// is not shown, and without search nothing is put between two pieces.
+    #[test]
+    fn claude_text_is_joined_by_message() {
+        let start =
+            r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}"#;
+        let nested = NORTH.replace("null", "\"toolu_1\"");
+        for (search, init, expected) in [
+            (false, CLAUDE_INIT, "Go north.Go north.Go north."),
+            (true, SEARCH_INIT, "Go north.\n\nGo north.Go north."),
+        ] {
+            let mut parser = ClaudeParser::new(1, search);
+            let mut shown = String::new();
+            for line in [init, start, NORTH, start, &nested, NORTH, NORTH] {
+                match parser.line(line) {
+                    Some(Parsed::Text(text)) => shown.push_str(&text),
+                    other => assert_eq!(other, None),
+                }
+            }
+            assert_eq!(shown, expected, "search {search}");
+        }
+    }
+
+    /// The same through the whole path, on the PATH and in WSL: the text shown
+    /// before a stop stays.
+    #[tokio::test]
+    async fn a_claude_request_is_checked_as_it_runs() {
+        let bash = tool_use("tool_use", "Bash", false);
+        let search = tool_use("tool_use", "WebSearch", false);
+        for mode in BOTH_MODES {
+            let answered = [SEARCH_INIT, &search, NORTH, RESULT];
+            let (result, shown) = ask_typing("claude", mode, true, &answered).await;
+            assert_eq!((result, shown.as_str()), (Ok(()), "Go north."));
+
+            let stopped = [CLAUDE_INIT, NORTH, &bash, NORTH];
+            let (result, shown) = ask_typing("claude", mode, false, &stopped).await;
+            let error = "Stopped: the Claude CLI used a tool Sage did not ask for (Bash).";
+            assert_eq!(
+                (result, shown.as_str()),
+                (Err(error.to_owned()), "Go north.")
+            );
+
+            let silent = [r#"{"type":"system","subtype":"status"}"#];
+            let (result, _) = ask_typing("claude", mode, false, &silent).await;
+            let error = "Stopped: the Claude CLI did not report its tool settings.";
+            assert_eq!(result, Err(error.to_owned()));
+        }
+    }
+
+    /// One line says what Claude runs with, a warning only if that is more
+    /// than was asked for; no line holds a name or a query Claude sent.
+    #[cfg(unix)]
+    #[test]
+    fn the_claude_check_logs_counts_and_fixed_words() {
+        let buf = captured_log();
+        let listed = SEARCH_INIT.replace("[\"WebSearch\"]", "[\"WebSearch\",\"SECRET-TOOL\"]");
+        let search = tool_use("tool_use", "WebSearch", false);
+        let odd = tool_use("tool_use", "SECRET-TOOL", false);
+        for (id, init) in [(4801, SEARCH_INIT), (4802, listed.as_str())] {
+            let mut parser = ClaudeParser::new(id, true);
+            for line in [init, init, &search] {
+                assert_eq!(parser.line(line), None);
+            }
+            assert!(matches!(parser.line(&odd), Some(Parsed::Error(_))));
+        }
+        let log = buf.text();
+        let of = |id: &str| -> Vec<&str> { log.lines().filter(|l| l.contains(id)).collect() };
+        let (plain, extra) = (of("Request 4801:"), of("Request 4802:"));
+        println!("{plain:#?}\n{extra:#?}");
+        assert_eq!(
+            (plain.len(), extra.len()),
+            (2, 2),
+            "one line each, then the stop"
+        );
+        assert!(
+            plain[0].contains("INFO") && plain[0].contains("tools 1 [WebSearch], MCP servers 0")
+        );
+        assert!(
+            extra[0].contains("WARN") && extra[0].contains("tools 2 [WebSearch], MCP servers 0")
+        );
+        assert!(plain[1].ends_with("Claude guard stopped the request: unrequested tool"));
+        assert!(!log.contains("SECRET-TOOL") && !log.contains("invented boss"));
+    }
+
     // ---------------- run_cli line handling ----------------
 
     #[cfg(unix)]
     #[tokio::test]
     async fn codex_output_keeps_line_breaks() {
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "printf 'One.\\nTwo.\\n\\n- a\\n- b\\n'"]);
+        cmd.args(["-c", "cat"]);
         let mut chunks = Vec::new();
         let result = run_cli(
             &mut cmd,
-            CliRun::plain("Codex", String::new()),
+            CliRun::plain("Codex", codex_answer("One.\nTwo.\n\n- a\n- b\n").join("\n")),
             |text| {
                 chunks.push(text);
                 Ok(())
             },
-            parse_codex_line,
+            CodexParser::new(1, false),
         )
         .await;
         let joined = chunks.concat();
@@ -2849,7 +4522,7 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     #[derive(Clone, Default)]
-    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    pub(in crate::ai) struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
     #[cfg(unix)]
     impl std::io::Write for LogBuf {
@@ -2867,7 +4540,7 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     impl LogBuf {
-        fn text(&self) -> String {
+        pub(in crate::ai) fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
     }
@@ -2878,7 +4551,7 @@ pub(super) mod tests {
     /// back empty in 3 of 5 full runs). Each test uses a label no other test
     /// uses, which keeps the other tests' lines out of its assertions.
     #[cfg(unix)]
-    fn captured_log() -> LogBuf {
+    pub(in crate::ai) fn captured_log() -> LogBuf {
         static LOG: std::sync::OnceLock<LogBuf> = std::sync::OnceLock::new();
         LOG.get_or_init(|| {
             let buf = LogBuf::default();
@@ -2915,7 +4588,7 @@ pub(super) mod tests {
             &mut cmd,
             CliRun::plain("Echo", input),
             |_| Ok(()),
-            parse_codex_line,
+            PlainText,
         )
         .await;
         let log = buf.text();
@@ -2952,7 +4625,7 @@ pub(super) mod tests {
             &mut cmd,
             CliRun::plain("Mute", String::new()),
             |_| Ok(()),
-            parse_codex_line,
+            PlainText,
         )
         .await;
         let log = buf.text();
@@ -2991,7 +4664,7 @@ pub(super) mod tests {
             &mut cmd,
             CliRun::plain("Longline", input),
             |_| Ok(()),
-            parse_codex_line,
+            PlainText,
         )
         .await;
         println!("result: {result:?}");
@@ -3013,7 +4686,7 @@ pub(super) mod tests {
             &mut cmd,
             CliRun::plain("Probe", String::new()),
             |_| Ok(()),
-            parse_codex_line,
+            PlainText,
         )
         .await;
         let log = buf.text();
@@ -3042,7 +4715,7 @@ pub(super) mod tests {
                 text.push_str(&chunk);
                 Ok(())
             },
-            parse_codex_line,
+            PlainText,
         )
         .await;
         assert_eq!(result, Ok(()));
@@ -3062,7 +4735,7 @@ pub(super) mod tests {
             &mut cmd,
             CliRun::plain("Codex", String::new()),
             |_| Ok(()),
-            parse_codex_line,
+            PlainText,
         )
         .await;
         println!("{result:?}");
@@ -3085,7 +4758,7 @@ pub(super) mod tests {
                 &mut cmd,
                 CliRun::plain("Codex", String::new()),
                 |_| Ok(()),
-                parse_codex_line,
+                PlainText,
             ),
         )
         .await
@@ -3181,7 +4854,7 @@ pub(super) mod tests {
                 text.push_str(&chunk);
                 Ok(())
             },
-            parse_codex_line,
+            PlainText,
         )
         .await;
         println!("{result:?}: {text:?}");
@@ -3215,20 +4888,26 @@ pub(super) mod tests {
         assert!(not_started.chars().count() < 2 * super::super::gemini::MAX_ERROR_MESSAGE_CHARS);
     }
 
-    /// `script` run by `sh` with a 1 s idle limit; the result, the text and
-    /// how long it took. A run still going after 8 s counts as hung.
+    /// The idle limit of the tests whose child keeps writing: 16 times the
+    /// pause between its lines, so a busy machine does not reach it.
+    #[cfg(unix)]
+    const STEADY_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+    /// `script` run by `sh` with the idle limit `idle`; the result, the text
+    /// and how long it took. A run still going after 60 s counts as hung.
     #[cfg(unix)]
     async fn run_with_idle_limit(
+        idle: std::time::Duration,
         script: &str,
     ) -> (Result<(), String>, String, std::time::Duration) {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
         let mut run = CliRun::plain("Idle", String::new());
-        run.idle = std::time::Duration::from_millis(1000);
+        run.idle = idle;
         let started = std::time::Instant::now();
         let mut text = String::new();
         let result = tokio::time::timeout(
-            std::time::Duration::from_secs(8),
+            std::time::Duration::from_secs(60),
             run_cli(
                 &mut cmd,
                 run,
@@ -3236,60 +4915,49 @@ pub(super) mod tests {
                     text.push_str(&chunk);
                     Ok(())
                 },
-                parse_codex_line,
+                PlainText,
             ),
         )
         .await
-        .unwrap_or_else(|_| Err("still waiting after 8 s".to_owned()));
+        .unwrap_or_else(|_| Err("still waiting after 60 s".to_owned()));
         (result, text, started.elapsed())
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cli_answer_that_keeps_streaming_outlives_the_idle_limit() {
-        let (result, text, took) =
-            run_with_idle_limit("for i in 1 2 3 4 5 6; do echo \"line $i\"; sleep 0.4; done").await;
+        let script = "for i in $(seq 18); do echo \"line $i\"; sleep 0.5; done";
+        let (result, text, took) = run_with_idle_limit(STEADY_LIMIT, script).await;
         println!("{result:?} after {took:?}: {text:?}");
         assert_eq!(result, Ok(()));
-        assert_eq!(text.lines().count(), 6);
+        assert_eq!(text.lines().count(), 18);
+        assert!(took > STEADY_LIMIT, "too short to reach the limit");
     }
 
     /// Codex prints its progress on stderr and the answer only at the end.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cli_reporting_progress_on_stderr_is_not_cut() {
-        let (result, text, took) = run_with_idle_limit(
-            "for i in 1 2 3 4 5 6; do echo \"working $i\" >&2; sleep 0.4; done; echo answer",
-        )
-        .await;
+        let script = "for i in $(seq 18); do echo \"working $i\" >&2; sleep 0.5; done; echo answer";
+        let (result, text, took) = run_with_idle_limit(STEADY_LIMIT, script).await;
         println!("{result:?} after {took:?}: {text:?}");
         assert_eq!(result, Ok(()));
         assert_eq!(text, "answer\n");
+        assert!(took > STEADY_LIMIT, "too short to reach the limit");
     }
 
+    /// The child would be silent for longer than a hung run is waited for, so
+    /// only the limit can end it with this error.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cli_that_goes_silent_times_out() {
-        let (result, text, took) = run_with_idle_limit("echo first; exec sleep 6").await;
+        let idle = std::time::Duration::from_secs(1);
+        let (result, text, took) = run_with_idle_limit(idle, "echo first; exec sleep 90").await;
         println!("{result:?} after {took:?}: {text:?}");
         assert_eq!(result, Err("Request timed out. Try again.".to_owned()));
-        assert!(
-            took < std::time::Duration::from_secs(3),
-            "it waited {took:?}"
-        );
     }
 
-    // ---------------- parse_codex_line ----------------
-
-    #[test]
-    fn parse_codex_line_emits_plain_text_verbatim() {
-        assert_eq!(
-            parse_codex_line("PONG"),
-            Some(Parsed::Text("PONG\n".to_owned()))
-        );
-        // A blank line is a paragraph break, not nothing.
-        assert_eq!(parse_codex_line(""), Some(Parsed::Text("\n".to_owned())));
-    }
+    // ---------------- what Codex's stream may hold ----------------
 
     /// Answer lines that happen to be JSON objects, in the shapes that were
     /// once read as protocol frames: a typed object, a `text` field, a
@@ -3302,39 +4970,265 @@ pub(super) mod tests {
 42
 "#;
 
-    #[test]
-    fn parse_codex_line_emits_json_answer_lines_verbatim() {
-        for line in JSON_ANSWER.lines() {
-            assert_eq!(
-                parse_codex_line(line),
-                Some(Parsed::Text(format!("{line}\n"))),
-                "{line}"
-            );
+    /// The text a plain Codex printed is the text its events carry: line
+    /// breaks, and an answer that itself looks like events.
+    #[tokio::test]
+    async fn a_codex_answer_written_as_json_reaches_the_user_unchanged() {
+        for mode in BOTH_MODES {
+            let trap = codex_message("not the answer");
+            for text in ["One.\nTwo.\n\n- a\n- b\n", JSON_ANSWER, &trap, "caf\u{e9}"] {
+                let events = codex_answer(text);
+                let events = events.each_ref().map(String::as_str);
+                let (result, shown) = ask_typing("codex", mode, false, &events).await;
+                assert_eq!((result, shown.as_str()), (Ok(()), text));
+            }
         }
     }
 
-    #[cfg(unix)]
+    /// Only the last message, and only when the turn has ended.
     #[tokio::test]
-    async fn a_codex_answer_written_as_json_reaches_the_user_unchanged() {
-        // `codex exec` prints the answer as plain text on stdout, so a JSON
-        // line in it is the model's answer, never a protocol frame.
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "cat"]);
-        let mut chunks = Vec::new();
-        let result = run_cli(
-            &mut cmd,
-            CliRun::plain("Codex", JSON_ANSWER.to_owned()),
-            |text| {
-                chunks.push(text);
-                Ok(())
-            },
-            parse_codex_line,
+    async fn only_the_last_codex_message_is_the_answer() {
+        let first = codex_message("I will look that up.");
+        let last = codex_message("Go north.");
+        for mode in BOTH_MODES {
+            let ended = [first.as_str(), &last, CODEX_DONE];
+            let (result, shown) = ask_typing("codex", mode, false, &ended).await;
+            assert_eq!((result, shown.as_str()), (Ok(()), "Go north."));
+
+            let (result, shown) = ask_typing("codex", mode, false, &[&first, &last]).await;
+            let error = "Codex CLI produced no output. Check the launcher log.";
+            assert_eq!((result, shown.as_str()), (Err(error.to_owned()), ""));
+        }
+        let mut parser = CodexParser::new(1, false);
+        assert_eq!(parser.line(&last), None, "shown before the turn ended");
+        let started = last.replace("item.completed", "item.updated");
+        let mut parser = CodexParser::new(1, false);
+        assert_eq!(parser.line(&started), None);
+        assert_eq!(parser.line(CODEX_DONE), None, "an unfinished message");
+    }
+
+    #[tokio::test]
+    async fn a_codex_stream_over_the_size_cap_is_refused() {
+        let long = codex_message(&"a".repeat(MAX_STREAM_BYTES));
+        for mode in BOTH_MODES {
+            let (result, shown) = ask_typing("codex", mode, false, &[&long, CODEX_DONE]).await;
+            let error = "Codex response exceeded the size limit.";
+            assert_eq!((result, shown.as_str()), (Err(error.to_owned()), ""));
+        }
+    }
+
+    /// A step of `kind`, as one version writes it: with `id` twice.
+    fn codex_step(event: &str, kind: &str) -> String {
+        format!(
+            r#"{{"type":"{event}","item":{{"id":"item_1","type":"{kind}","id":"ws_1","query":"invented boss","action":{{"type":"search"}}}}}}"#
         )
-        .await;
-        let joined = chunks.concat();
-        println!("{result:?}\n{joined}");
-        assert_eq!(result, Ok(()));
-        assert_eq!(joined, JSON_ANSWER);
+    }
+
+    /// A step newer versions report by the name of its tool alone.
+    fn codex_tool(event: &str, tool: &str) -> String {
+        format!(
+            r#"{{"type":"{event}","item":{{"id":"item_1","type":"tool_call","tool":"{tool}"}}}}"#
+        )
+    }
+
+    /// A step that acts ends the request at its first event and is named; so
+    /// does a search nobody asked for.
+    #[tokio::test]
+    async fn codex_is_stopped_when_it_acts() {
+        for (search, kind) in [
+            (false, "command_execution"),
+            (true, "command_execution"),
+            (false, "file_change"),
+            (false, "mcp_tool_call"),
+            (true, "collab_tool_call"),
+            (true, "sub_agent_activity"),
+            (false, "web_search"),
+        ] {
+            let error = format!("Stopped: Codex started a {kind} step, which Sage does not allow.");
+            for event in ["item.started", "item.updated", "item.completed"] {
+                let mut parser = CodexParser::new(1, search);
+                let parsed = parser.line(&codex_step(event, kind));
+                assert_eq!(parsed, Some(Parsed::Error(error.clone())), "{event}");
+            }
+        }
+        for (search, tool) in [
+            (true, "view_image"),
+            (true, "image_generation"),
+            (true, "local_shell"),
+            (false, "exec_command"),
+            (false, "webrun"),
+        ] {
+            let mut parser = CodexParser::new(1, search);
+            let parsed = parser.line(&codex_tool("item.started", tool));
+            let error = "Stopped: Codex started a tool_call step, which Sage does not allow.";
+            assert_eq!(parsed, Some(Parsed::Error(error.to_owned())), "{tool}");
+        }
+        // A tool an update brings may read a file, so it ends the request too;
+        // the user is told what helps, not a name that says nothing to them.
+        let unknown = "Stopped: Codex used a tool this version of Sage does not know. \
+                       An update of Sage or another provider helps.";
+        let nameless = codex_tool("item.started", "x").replace("tool\":\"x", "other\":\"x");
+        for step in [codex_tool("item.started", "invented_tool"), nameless] {
+            let parsed = CodexParser::new(1, true).line(&step);
+            assert_eq!(parsed, Some(Parsed::Error(unknown.to_owned())), "{step}");
+        }
+        let step = codex_step("item.started", "file_change");
+        let last = codex_message("Done.");
+        for mode in BOTH_MODES {
+            let (result, shown) =
+                ask_typing("codex", mode, true, &[&step, &last, CODEX_DONE]).await;
+            let error = "Stopped: Codex started a file_change step, which Sage does not allow.";
+            assert_eq!((result, shown.as_str()), (Err(error.to_owned()), ""));
+        }
+    }
+
+    /// A warning, a kind an update brings and a search that was asked for do
+    /// not cost the answer.
+    #[tokio::test]
+    async fn codex_is_not_stopped_by_a_notice_or_an_unknown_step() {
+        let answer = codex_message("Go north.");
+        let retry = r#"{"type":"error","message":"Reconnecting... 1/5"}"#;
+        for mode in BOTH_MODES {
+            for (search, kind) in [
+                (false, "error"),
+                (false, "invented_kind"),
+                (false, "reasoning"),
+                (true, "web_search"),
+            ] {
+                let (began, ended) = (
+                    codex_step("item.started", kind),
+                    codex_step("item.completed", kind),
+                );
+                let events = ["a banner", &began, retry, &ended, &answer, CODEX_DONE];
+                let (result, shown) = ask_typing("codex", mode, search, &events).await;
+                assert_eq!((result, shown.as_str()), (Ok(()), "Go north."), "{kind}");
+            }
+        }
+    }
+
+    /// Newer versions run every step of most models, a search included, inside
+    /// a script, and report the script, a plan or a pause as a tool.
+    #[test]
+    fn codex_is_not_stopped_by_a_tool_that_does_nothing_on_the_pc() {
+        for (search, tool) in [
+            (false, "exec"),
+            (true, "exec"),
+            (false, "wait"),
+            (false, "update_plan"),
+            (false, "sleep"),
+            (false, "clockcurr_time"),
+            (false, "message_usersend_message_to_user_async"),
+            (true, "webrun"),
+        ] {
+            let mut parser = CodexParser::new(1, search);
+            for event in ["item.started", "item.completed"] {
+                assert_eq!(parser.line(&codex_tool(event, tool)), None, "{tool}");
+            }
+            assert_eq!(parser.unknown_step, UnknownStep::Log, "{tool}");
+            assert_eq!(parser.line(&codex_message("Go north.")), None);
+            let answer = Parsed::Text("Go north.".to_owned());
+            assert_eq!(parser.line(CODEX_DONE), Some(answer), "{tool}");
+        }
+    }
+
+    /// What Codex 0.166 and 0.179 printed for a searched answer an invented
+    /// provider gave: the older one writes a search's `id` twice, the newer one
+    /// also reports the script the search ran in.
+    const CODEX_SEARCHED: [&[&str]; 2] = [
+        &[
+            r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I will look that up."}}"#,
+            r#"{"type":"item.started","item":{"id":"item_1","type":"web_search","id":"exec-1","query":"","action":{"type":"other"}}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"web_search","id":"exec-1","query":"foo boss weakness","action":{"type":"search","query":"foo boss weakness"},"results":[{"type":"text_result","ref_id":"turn0search0","url":"https://example.com/foo","title":"Foo guide","snippet":"x"}]}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Go north."}}"#,
+        ],
+        &[
+            r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I will look that up.","phase":"commentary"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"exec"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_2","type":"web_search","call_id":"exec-1","query":"","action":{"type":"other"}}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_2","type":"web_search","call_id":"exec-1","query":"foo boss weakness","action":{"type":"search","query":"foo boss weakness"},"results":[{"type":"text_result","ref_id":"turn0search0","url":"https://example.com/foo","title":"Foo guide","snippet":"x"}]}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"exec"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Go north."}}"#,
+        ],
+    ];
+
+    #[test]
+    fn codex_answers_in_the_shape_it_really_prints() {
+        for lines in CODEX_SEARCHED {
+            let mut parser = CodexParser::new(1, true);
+            for line in lines {
+                assert_eq!(parser.line(line), None, "{line}");
+            }
+            assert_eq!(parser.unknown_step, UnknownStep::Log);
+            let answer = Parsed::Text("Go north.".to_owned());
+            assert_eq!(parser.line(CODEX_DONE), Some(answer));
+            assert_eq!(parser.end(true), None);
+
+            let mut parser = CodexParser::new(1, false);
+            let stopped = lines.iter().find_map(|line| parser.line(line));
+            let error = "Stopped: Codex started a web_search step, which Sage does not allow.";
+            assert_eq!(stopped, Some(Parsed::Error(error.to_owned())));
+        }
+    }
+
+    /// With `--json` Codex says what went wrong on stdout; the user sees the
+    /// sentence it used to print on stderr.
+    #[tokio::test]
+    async fn a_codex_failure_is_told_in_its_own_words() {
+        let failed = r#"{"type":"turn.failed","error":{"message":"unexpected status 401"}}"#;
+        let error = r#"{"type":"error","message":"unexpected status 401"}"#;
+        let shown = "Codex CLI failed: ERROR: unexpected status 401";
+        for mode in BOTH_MODES {
+            for events in [&[error, failed][..], &[failed], &[error]] {
+                let (result, text) = ask_typing("codex", mode, false, events).await;
+                assert_eq!((result, text.as_str()), (Err(shown.to_owned()), ""));
+            }
+        }
+        let after = |clean, lines: &[&str]| {
+            let mut parser = CodexParser::new(1, false);
+            for line in lines {
+                parser.line(line);
+            }
+            parser.end(clean)
+        };
+        let answer = codex_message("Go north.");
+        let answered = [error, &answer, CODEX_DONE];
+        assert_eq!(after(true, &answered), None, "a retry that worked");
+        assert_eq!(after(false, &answered).as_deref(), Some(shown));
+        assert_eq!(after(false, &[]), None, "left to stderr");
+        let long = error.replace("401", &"x".repeat(1000));
+        let long = after(false, &[&long]).unwrap();
+        assert_eq!(
+            long.chars().count(),
+            super::super::gemini::MAX_ERROR_MESSAGE_CHARS
+        );
+    }
+
+    /// No line holds what Codex searched for or a name it made up, and an
+    /// unknown step is told once.
+    #[cfg(unix)]
+    #[test]
+    fn the_codex_check_logs_fixed_words() {
+        let buf = captured_log();
+        let mut parser = CodexParser::new(4803, true);
+        let odd = codex_step("item.started", "SECRET_KIND");
+        let search = codex_step("item.completed", "web_search");
+        for line in [&search, &odd, &odd, &codex_message("SECRET-ANSWER")] {
+            assert_eq!(parser.line(line), None);
+        }
+        let act = codex_step("item.started", "mcp_tool_call");
+        assert!(matches!(parser.line(&act), Some(Parsed::Error(_))));
+        let log = buf.text();
+        let lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("Request 4803:"))
+            .collect();
+        println!("{lines:#?}");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("Codex took an unknown step"));
+        assert!(lines[1].ends_with("Codex guard stopped the request: item type mcp_tool_call"));
+        for word in ["SECRET_KIND", "SECRET-ANSWER", "invented boss"] {
+            assert!(!log.contains(word), "{word}");
+        }
     }
 
     // ---------------- quitting and stopping ----------------
@@ -3365,7 +5259,7 @@ pub(super) mod tests {
                 &mut cmd,
                 CliRun::plain("Quit", String::new()),
                 |pid| pid_tx.send(pid).map_err(|e| e.to_string()),
-                parse_codex_line,
+                PlainText,
             )
             .await;
             println!("the request ended: {ended:?}");
@@ -3433,7 +5327,7 @@ pub(super) mod tests {
                     &mut cmd,
                     CliRun::plain("Tree", String::new()),
                     |line| tx.send(line).map_err(|e| e.to_string()),
-                    parse_codex_line,
+                    PlainText,
                 )
                 .await;
                 println!("the request ended: {ended:?}");

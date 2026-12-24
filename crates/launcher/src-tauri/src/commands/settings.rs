@@ -117,6 +117,8 @@ fn merge_settings(stored: &LauncherSettings, incoming: LauncherSettings) -> Laun
         gemini_model,
         // Written only by `set_hints_first`.
         hints_first: _,
+        // Written only by `set_web_search`.
+        web_search: _,
         save_chats,
         // Written by no one here: settings a newer build stored stay as read.
         unknown: _,
@@ -144,6 +146,20 @@ pub(crate) fn set_hints_first(on: bool, state: State<'_, AppState>) -> Result<()
 
 fn store_hints_first(state: &AppState, on: bool) -> Result<(), String> {
     state.edit_settings(|settings| settings.hints_first = on)
+}
+
+/// Remember the overlay's search switch, refused like `set_hints_first`.
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a Tauri command receives its arguments by value"
+)]
+pub(crate) fn set_web_search(on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    store_web_search(&state, on)
+}
+
+fn store_web_search(state: &AppState, on: bool) -> Result<(), String> {
+    state.edit_settings(|settings| settings.web_search = on)
 }
 
 /// The longest link that is opened, in bytes.
@@ -341,6 +357,7 @@ mod tests {
             active_provider: "gemini".to_owned(),
             gemini_model: " gemini-3.8-flash ".to_owned(),
             hints_first: true,
+            web_search: false,
             save_chats: true,
             unknown: serde_json::Map::new(),
         };
@@ -374,6 +391,18 @@ mod tests {
                 !stored, merged.hints_first
             );
             assert_eq!(merged.hints_first, stored, "Save changed hints first");
+        }
+    }
+
+    #[test]
+    fn save_keeps_web_search() {
+        for stored in [false, true] {
+            let with = |web_search| LauncherSettings {
+                web_search,
+                ..LauncherSettings::default()
+            };
+            let merged = merge_settings(&with(stored), with(!stored));
+            assert_eq!(merged.web_search, stored, "Save changed the web search");
         }
     }
 
@@ -432,6 +461,32 @@ mod tests {
             Ok(()),
             "a repeated write is refused"
         );
+        remove(&path);
+    }
+
+    #[test]
+    fn web_search_setter_refuses_read_only_first() {
+        // A directory where the file should be cannot be read: read-only.
+        let path = temp_state_path("search_read_only");
+        std::fs::create_dir(&path).unwrap();
+        let state = crate::state::AppState::load(path.clone());
+        let refused = super::store_web_search(&state, true);
+        assert_eq!(refused, Err(state.load_error().unwrap().to_owned()));
+        assert!(
+            !state.launcher.lock().settings.web_search,
+            "a refused write changed memory"
+        );
+        assert!(!path.with_extension("json.tmp").exists());
+        remove(&path);
+
+        let path = temp_state_path("search_writable");
+        let state = crate::state::AppState::load(path.clone());
+        for on in [true, false] {
+            assert_eq!(super::store_web_search(&state, on), Ok(()));
+            assert_eq!(state.launcher.lock().settings.web_search, on);
+            let next_start = crate::state::AppState::load(path.clone());
+            assert_eq!(next_start.launcher.lock().settings.web_search, on);
+        }
         remove(&path);
     }
 
@@ -527,6 +582,7 @@ mod tests {
             active_provider: "claude".to_owned(),
             gemini_model: "gemini-y".to_owned(),
             hints_first: false,
+            web_search: true,
             save_chats: true,
             unknown: serde_json::Map::new(),
         };
@@ -537,6 +593,7 @@ mod tests {
             active_provider: "gemini".to_owned(),
             gemini_model: " gemini-x ".to_owned(),
             hints_first: true,
+            web_search: false,
             save_chats: false,
             unknown: serde_json::Map::new(),
         };
@@ -549,6 +606,7 @@ mod tests {
             ("save_chats", true),
             ("active_provider", false),
             ("hints_first", false),
+            ("web_search", false),
         ];
         let stored_value = serde_json::to_value(&stored).unwrap();
         let mut incoming_value = serde_json::to_value(&incoming).unwrap();

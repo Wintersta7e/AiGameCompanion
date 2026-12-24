@@ -722,7 +722,10 @@ pub(super) mod tests {
 
     #[test]
     fn system_prompt_reaches_gemini_unchanged() {
-        let prompt = assemble(PromptKind::Chat { hints: true });
+        let prompt = assemble(PromptKind::Chat {
+            hints: true,
+            search: false,
+        });
         println!("system prompt: {} bytes", prompt.len());
         let request = build_request(&[turn("user", "Where now?")], &prompt, None);
         let parts = request
@@ -954,6 +957,22 @@ pub(super) mod tests {
         assert!(error.contains("HTTP 403"), "{error}");
         assert!(error.contains("API key not valid."), "{error}");
         assert_eq!(text, "");
+    }
+
+    /// Google's reason can stand behind kilobytes of detail, and its JSON reads
+    /// only when all of it arrived.
+    #[tokio::test]
+    async fn a_reason_in_a_long_refusal_is_still_read() {
+        let details = "x".repeat(6000);
+        let body =
+            format!(r#"{{"error":{{"details":"{details}","message":"API key not valid."}}}}"#);
+        let (first, rest) = body.as_bytes().split_at(3000);
+        let frames = vec![(0, first.to_vec()), (50, rest.to_vec())];
+        let endpoint = server("400 Bad Request", frames).await;
+        let (_, result, _) = stream_with_limits(&endpoint, 20_000, 20_000).await;
+        let error = result.expect_err("a refused request is an error");
+        assert!(error.contains("HTTP 400"), "{error}");
+        assert!(error.contains("API key not valid."), "{error}");
     }
 
     /// An answer without any text is an error, not an empty reply.

@@ -91,6 +91,9 @@ pub(crate) struct LauncherSettings {
     /// Answers start as hints; written only by `set_hints_first`. On by
     /// default, also for a file saved before the field existed.
     pub hints_first: bool,
+    /// Questions may search the web; written only by `set_web_search`. Off by
+    /// default, also for a file saved before the field existed.
+    pub web_search: bool,
     /// Each game's chat is saved on this PC. On by default, also for a file
     /// saved before the field existed; off keeps chats until quit.
     pub save_chats: bool,
@@ -107,6 +110,7 @@ impl Default for LauncherSettings {
             active_provider: String::new(),
             gemini_model: String::new(),
             hints_first: true,
+            web_search: false,
             save_chats: true,
             unknown: UnknownFields::new(),
         }
@@ -410,6 +414,28 @@ mod tests {
         assert!(!reloaded.hints_first, "off survives a save and a load");
     }
 
+    /// The web search starts off, also for a file saved before the field
+    /// existed: nobody's questions go to a search service unasked.
+    #[test]
+    fn web_search_defaults_off_and_round_trips() {
+        assert!(
+            !LauncherSettings::default().web_search,
+            "the web search starts off"
+        );
+        let upgraded: LauncherSettings = serde_json::from_str(r#"{"scan_on_startup":false}"#)
+            .expect("settings saved before the field load");
+        assert!(!upgraded.web_search, "an upgrade starts with search off");
+        assert!(!upgraded.scan_on_startup, "the stored settings are kept");
+        let on = LauncherSettings {
+            web_search: true,
+            ..LauncherSettings::default()
+        };
+        let value = serde_json::to_value(&on).expect("settings serialise");
+        assert_eq!(value["web_search"], true);
+        let reloaded: LauncherSettings = serde_json::from_value(value).expect("settings load");
+        assert!(reloaded.web_search, "on survives a save and a load");
+    }
+
     /// Saving chats starts on, also for a file saved before the field existed,
     /// and an off survives a save and a load.
     #[test]
@@ -453,6 +479,26 @@ mod tests {
             literal,
             Some(rust.as_str()),
             "the overlay's initial hintsFirst differs from the Rust default"
+        );
+    }
+
+    /// The search switch is off until the overlay has read the setting: the
+    /// first value on screen must be the one a new install stores.
+    #[test]
+    fn overlay_search_default_matches_rust() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../src/lib/components/Overlay.svelte"
+        ));
+        let literal = source
+            .split_once("let webSearch = $state(")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(value, _)| value);
+        let rust = LauncherSettings::default().web_search.to_string();
+        assert_eq!(
+            literal,
+            Some(rust.as_str()),
+            "the overlay's initial webSearch differs from the Rust default"
         );
     }
 }

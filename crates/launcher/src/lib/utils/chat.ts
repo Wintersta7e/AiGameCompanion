@@ -86,7 +86,7 @@ export function recapOffer(input: RecapOfferInput): { line: boolean; chip: boole
 
 /** The save status line's tooltip: what is saved, where, for how long, and how to remove it. */
 export const SAVE_STATUS_TOOLTIP =
-  'Chat text for this game is saved on this PC for up to about two years — never screenshots. ' +
+  'Chat text for this game, with its web searches and page links, is saved on this PC for up to about two years — never screenshots. ' +
   'Up to the last 20 exchanges are sent with each question. ' +
   "New chat deletes this game's saved chat; Settings can turn saving off or delete all saved chats.";
 

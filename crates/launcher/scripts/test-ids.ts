@@ -69,7 +69,6 @@ export interface Io {
 const COVERAGE_FLOOR = 98;
 const COVERAGE_EXEMPT: ReadonlyMap<string, string> = new Map([
   ['src/lib/settings.ts', 'types only: nothing is left of it at run time'],
-  ['src/lib/utils/search.ts', 'types only: nothing is left of it at run time'],
   ['src/main.ts', 'mounts the page into the real window; only the built app runs it'],
   ['src/vite-env.d.ts', 'declarations only: nothing is left of it at run time'],
 ]);
