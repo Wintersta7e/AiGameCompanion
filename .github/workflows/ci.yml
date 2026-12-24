@@ -148,11 +148,14 @@ jobs:
     # source-level scanners cannot see that. It then makes the release assets
     # from that build with scripts/release-assets.sh (the zip with the licence
     # notices, an SBOM of the Rust and of the npm dependencies, SHA256SUMS) and
-    # checks them.
+    # checks them. The exe then goes to the app-smoke job, for one day: it is a
+    # test's input, not a download. Releases are built and published by hand.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      exe-sha256: ${{ steps.exe.outputs.sha256 }}
     defaults:
       run:
         shell: bash
@@ -206,12 +209,70 @@ jobs:
         working-directory: crates/launcher
       - name: Run the release-audit rows of ci-check.sh
         run: ./scripts/ci-check.sh --job release-audit
+      - name: Note the checksum of the audited exe
+        id: exe
+        run: |
+          sum=$(sha256sum < release/launcher.exe)
+          echo "sha256=${sum%% *}" >> "$GITHUB_OUTPUT"
+      - name: Hand the exe to the app-smoke job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-smoke-exe
+          path: release/launcher.exe
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
       - name: Save the Windows SDK cache
         if: github.ref == 'refs/heads/main' && steps.sdk.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/cargo-xwin/xwin
           key: xwin-sdk-${{ steps.pins.outputs.image }}-${{ steps.pins.outputs.CARGO_XWIN }}-${{ steps.pins.outputs.XWIN_SDK_VERSION }}-${{ steps.pins.outputs.XWIN_CRT_VERSION }}
+
+  app-smoke:
+    name: Built app (start, stored library, panel)
+    # Starts the exe the release-audit job built and audited, on a Windows
+    # account that has never seen the program. The script needs no npm package.
+    needs: [release-audit]
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Register problem matchers
+        run: echo "::add-matcher::.github/problem-matchers.json"
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Fetch the audited exe
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-smoke-exe
+          path: release
+      - name: Compare the exe with the audited checksum
+        env:
+          SHA256: ${{ needs.release-audit.outputs.exe-sha256 }}
+        run: echo "${SHA256} *release/launcher.exe" | sha256sum -c -
+      - name: Run the app-smoke rows of ci-check.sh
+        run: ./scripts/ci-check.sh --job app-smoke
+      # The program's log and a picture of the screen: only from GitHub's own
+      # runner, where both are nobody's.
+      - name: Keep the evidence of a failed run
+        if: failure() && runner.environment == 'github-hosted'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-smoke-evidence
+          path: ${{ runner.temp }}/app-smoke
+          retention-days: 3
+          overwrite: true
 
   supply-chain:
     name: Dependencies (cargo-deny, osv-scanner)
@@ -613,6 +674,7 @@ jobs:
       - coverage
       - frontend
       - release-audit
+      - app-smoke
       - supply-chain
       - workflows
       - secrets

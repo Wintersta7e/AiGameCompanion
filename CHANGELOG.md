@@ -58,6 +58,12 @@ All notable changes to this project are documented here. The format is based on
 - **A long program path no longer runs out of the panel.**
 - **The chat comes back when New chat fails** instead of leaving the panel empty.
 
+### Infrastructure
+
+- **CI starts the built program.** On a clean Windows account it opens a stored
+  library, a second copy, the panel over another program's window, takes a
+  screenshot and quits. No AI provider is asked.
+
 ## 2.2.2 - 2026-12-11
 
 ### Security
