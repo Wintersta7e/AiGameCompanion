@@ -1401,10 +1401,10 @@ mod tests {
             ("deeper folder", shared(r"C:\Games\Foo\bin", None)),
             ("same folder", shared(r"C:\Games\Foo", None)),
         ] {
-            for trusted in [&by_folder, &by_program] {
+            for own in [&by_folder, &by_program] {
                 for games in [
-                    [trusted.clone(), planted.clone()],
-                    [planted.clone(), trusted.clone()],
+                    [own.clone(), planted.clone()],
+                    [planted.clone(), own.clone()],
                 ] {
                     let found = classify(exe, 7, &games, &nothing_linked);
                     let first = &games[0].name;
