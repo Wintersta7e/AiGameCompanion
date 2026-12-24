@@ -1,11 +1,25 @@
+App banners: an unreadable library and a repaired one are both told, the second until dismissed run
 App: a healthy library is scanned at start only when the setting asks for it run
 App: a library that could not be read is shown, never scanned over run
+App: the health of the library is asked for once, before the scan run
 App: the saved provider shows from the start and follows a choice made elsewhere run
+App: the selected game colors the window, and motion rests without the focus run
 App: with no answer about the library the stored games load and no scan starts run
-DetailPanel: a game still launching can be launched again from its button run
-GameList: a failed scan says why, and the next good one brings the list back run
-GameList: an empty library offers a scan, and the found games are listed run
-GameList: the search narrows the list whatever the case, and a click selects run
+LaunchButton: a game still launching can be launched again from its button run
+LayoutRefined details: a game with every value shows each of them run
+LayoutRefined details: a game without values says so and invents nothing run
+LayoutRefined hidden selection: a search changes no choice, and an arrow key takes the first match run
+LayoutRefined states: a cover that does not load gives way to the initial run
+LayoutRefined states: a failed first scan gives its reason and another try run
+LayoutRefined states: a failed scan keeps the list and shows whatever the search says run
+LayoutRefined states: a first scan says so and holds the place of the list run
+LayoutRefined states: a log that does not open is told until another game is chosen run
+LayoutRefined states: a taken hotkey is not offered run
+LayoutRefined states: launching, running and a launch that failed run
+LayoutRefined states: no AI is missing before the CLIs were looked for run
+LayoutRefined: an empty library offers a scan, and the found games are listed run
+LayoutRefined: arrow keys move the choice and the focus, a double click starts the game run
+LayoutRefined: the search narrows the list whatever the case, and a click selects run
 Markdown: HTML and images in an answer are shown as text run
 Markdown: only a click on an https link of a finished answer opens it run
 Overlay: New chat clears the chat on screen, or says why it could not run
@@ -32,7 +46,9 @@ Overlay: turning saving on while an answer streams keeps the answer on screen ru
 SettingsModal: a key save that fails keeps the modal open with its error run
 SettingsModal: closing while the key saves waits for the save, then closes run
 SettingsModal: no CLI is called missing before anyone has looked for it run
+StatusBar: a taken hotkey is named in red, and the page stops offering it run
 StatusBar: names the failed hotkeys, the version and the number of games run
+StatusBar: with no answer about the hotkeys it claims nothing, nor does the page run
 TopBar: a pick that could not be saved still holds run
 TopBar: a provider is called missing only once the CLIs were looked for run
 TopBar: a saved provider that cannot answer stays the choice run
@@ -40,12 +56,16 @@ TopBar: the gear opens Settings run
 TopBar: with nothing chosen the first provider that can answer shows, unsaved run
 accent store: a cover that arrives late does not color another game run
 accent store: a cover that cannot be read leaves the color of the name run
+accent store: a cover that fails once leaves the color stored before run
 accent store: a game starts with the color of its name and takes its cover color run
+accent store: the color shown is the color stored for the panel run
 afterSend: a shown shot becomes sent, anything else stays run
 chatNoticeText: a chat kept as a copy says what was left out and that a copy was kept run
 chatViewAction: a view replaces the chat only when its generation changed run
 companion store: a saved pick gives way to a later choice made in the overlay run
 companion store: no provider is missing before the CLIs were looked for run
+countUp: counts to the number, and the next one goes on from what is shown run
+countUp: with reduced motion the number shows at once run
 dominantAccent: fails when the cover has no vivid pixel or cannot be read run
 dominantAccent: the hue of the vivid pixels, the most saturated first run
 drawn: a stale id changes nothing run
@@ -64,9 +84,12 @@ formatLastPlayed: never played and unreadable dates run
 formatPlayTime: hours, with minutes only when verbose run
 formatPlayTime: no play time reads 0h run
 formatPlayTime: under an hour shows minutes run
+formatSource: a source in words, one this version does not know capitalized run
 games store: a double click starts a game once run
 games store: a failed launch is told for its game and leaves the library run
 games store: a finished game reads its new play time run
+games store: a log that did not open is told with the game it was asked from run
+games store: a lost selection moves to the first game, and to none in an empty library run
 hashHue: a name always gets the same hue run
 heldShot: a hotkey take reported by shot-held lands like a button take run
 heldShot: a report after a newer take is stale and changes nothing run
@@ -86,6 +109,8 @@ sendsQuestion: Enter sends, Shift+Enter does not run
 sendsQuestion: the Enter that confirms an IME composition does not send run
 shot states: one of each kind is reachable run
 showHintChips: shown only after a finished hinted answer run
+stored color: both windows find it, however the name was cleaned or cut run
+stored color: storage that refuses changes nothing run
 takeFailed and drawFailed: a failure blocks nothing and sends no id run
 toNodes: a newline in a paragraph is a line break, an escaped mark is text run
 toNodes: an inline br tag is a line break run
@@ -100,3 +125,4 @@ toNodes: raw HTML and images stay literal text run
 translatePreview: a fetched, shown or sent screenshot is on screen run
 unsavedPick: a pick the launcher could not save holds when the stored one is read again run
 unsavedPick: a saved pick gives way to the stored provider run
+wideArt: a Steam cover has wide art beside it, any other image has none run

@@ -143,7 +143,7 @@
   .md-heading {
     /* Every depth alike, one pixel over the body text. */
     font-weight: 650;
-    font-size: 14.5px;
+    font-size: 16px;
     margin: 10px 0 6px;
   }
   ul,
@@ -170,7 +170,7 @@
   }
   code {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 13.5px;
     padding: 1px 5px;
     border-radius: 5px;
     background: var(--color-ink-3);
@@ -210,7 +210,7 @@
   }
   table {
     border-collapse: collapse;
-    font-size: 12.5px;
+    font-size: 14px;
   }
   th,
   td {

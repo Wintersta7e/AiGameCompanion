@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import {
     PROVIDERS,
@@ -12,16 +11,13 @@
     type Provider,
     type ProviderState,
   } from '../stores/companion.svelte';
-  import { formatHotkeyStatus } from '../utils/format';
+  import SageOrb from './SageOrb.svelte';
 
   let { onOpenSettings }: { onOpenSettings: () => void } = $props();
 
   const appWindow = getCurrentWindow();
 
   let provider = $derived(getProvider());
-  // Hotkeys that failed to register; null until the backend has answered.
-  let failedHotkeys = $state<string[] | null>(null);
-  let hotkeyDot = $derived(failedHotkeys?.length === 0 ? 'var(--color-ok)' : 'var(--color-err)');
 
   const providerKeys = Object.keys(PROVIDERS) as Provider[];
   // Which providers can answer; null until known, when no button is disabled.
@@ -34,13 +30,6 @@
 
   onMount(() => {
     void refreshAvailability();
-    void invoke<string[]>('hotkey_status')
-      .then((failed) => {
-        failedHotkeys = failed;
-      })
-      .catch((err: unknown) => {
-        console.error('Failed to read the hotkey status:', err);
-      });
   });
 
   async function minimize() {
@@ -64,122 +53,43 @@
       console.error(e);
     }
   }
-
-  // Gear hover: accent-tinted border + subtle bg lift (inline styles win over
-  // Tailwind hover utilities, so drive it from JS like the other controls).
-  function gearEnter(e: MouseEvent) {
-    const el = e.currentTarget as HTMLElement;
-    el.style.borderColor = 'color-mix(in oklab, var(--accent) 40%, transparent)';
-    el.style.background = 'rgba(255,255,255,0.06)';
-  }
-  function gearLeave(e: MouseEvent) {
-    const el = e.currentTarget as HTMLElement;
-    el.style.borderColor = 'var(--color-line)';
-    el.style.background = 'rgba(255,255,255,0.03)';
-  }
 </script>
 
-<header
-  style="background: rgba(9, 9, 11, 0.72); backdrop-filter: blur(20px);"
-  class="h-[60px] shrink-0 flex items-center justify-between px-4 border-b border-line relative z-10"
-  data-tauri-drag-region
->
-  <!-- brand -->
-  <div class="flex items-center gap-[11px]">
-    <div class="relative w-[30px] h-[30px] shrink-0">
-      <div
-        style="background: radial-gradient(circle at 50% 42%, #fff 0%, color-mix(in oklab, var(--accent) 85%, white) 24%, var(--accent) 56%, color-mix(in oklab, var(--accent) 38%, transparent) 80%, transparent 100%); box-shadow: 0 0 18px -2px var(--accent);"
-        class="absolute inset-0 rounded-full animate-pulse-soft"
-      ></div>
-      <div
-        style="border: 1px solid rgba(255,255,255,0.18);"
-        class="absolute inset-[2px] rounded-full"
-      ></div>
-      <div
-        style="background: rgba(255,255,255,0.92); top: 18%; right: 20%;"
-        class="absolute w-[5px] h-[5px] rounded-full"
-      ></div>
-    </div>
-    <div class="flex flex-col leading-none">
-      <span class="font-display font-semibold text-base tracking-[0.16em] text-t-hi">SAGE</span>
-      <span class="text-[9px] tracking-[0.34em] text-t-lo mt-1 font-semibold">GAME COMPANION</span>
-    </div>
+<header class="bar" data-tauri-drag-region>
+  <div class="brand" data-tauri-drag-region>
+    <SageOrb size={26} />
+    <span class="name" data-tauri-drag-region>Sage</span>
   </div>
 
-  <!-- hotkey status -->
-  {#if failedHotkeys}
-    <div
-      style="background: rgba(255,255,255,0.025); border: 1px solid var(--color-line);"
-      class="flex items-center gap-[9px] px-[15px] py-[7px] rounded-full whitespace-nowrap"
-    >
-      <span class="relative flex w-[7px] h-[7px]">
-        <span
-          style="background: {hotkeyDot}; box-shadow: 0 0 8px {hotkeyDot};"
-          class="absolute inset-0 rounded-full"
-          class:animate-pulse-fast={failedHotkeys.length === 0}
-        ></span>
-      </span>
-      <span class="text-[11.5px] text-t-mid">{formatHotkeyStatus(failedHotkeys)}</span>
-    </div>
-  {/if}
-
-  <!-- right cluster -->
-  <div class="flex items-center gap-[10px]">
-    <!-- provider switch; availability is re-read on hover because CLI detection
-         can finish after this bar mounts -->
-    <div
-      style="background: rgba(255,255,255,0.03); border: 1px solid var(--color-line);"
-      class="flex items-center gap-[3px] p-[3px] rounded-[11px]"
-      role="group"
-    >
+  <div class="controls">
+    <!-- provider switch; the thumb slides to the chosen one. Availability is
+         kept live by the store, as CLI detection can finish after this bar mounts -->
+    <div class="switch" aria-label="AI provider" role="group">
+      <span style="transform: translateX({providerKeys.indexOf(provider) * 100}%);" class="thumb"
+      ></span>
       {#each providerKeys as key (key)}
         {const active = $derived(key === provider)}
         {const avail = $derived(availability?.[key] ?? true)}
         <button
-          style="
-            border: 1px solid {active
-            ? 'color-mix(in oklab, var(--accent) 32%, transparent)'
-            : 'transparent'};
-            background: {active
-            ? 'color-mix(in oklab, var(--accent) 20%, transparent)'
-            : 'transparent'};
-            color: {active ? 'var(--color-t-hi)' : 'var(--color-t-lo)'};
-            opacity: {avail ? 1 : 0.4};
-          "
-          class="flex items-center gap-1.5 px-[11px] py-1.5 rounded-lg font-display text-[11.5px] font-medium tracking-[0.02em] transition-all duration-150"
-          class:cursor-not-allowed={!avail}
-          class:cursor-pointer={avail}
+          class:active
           aria-pressed={active}
           disabled={!avail}
           onclick={() => {
             if (avail) setProvider(key);
           }}
-          onmouseenter={(e) => {
-            if (!active) (e.currentTarget as HTMLElement).style.color = 'var(--color-t-mid)';
-          }}
-          onmouseleave={(e) => {
-            if (!active) (e.currentTarget as HTMLElement).style.color = 'var(--color-t-lo)';
-          }}
           title={avail ? undefined : WHY_OFF[getProviderState(key)]}
           type="button"
         >
-          <span
-            style="background: {PROVIDERS[key].dot}; box-shadow: 0 0 6px {PROVIDERS[key].dot};"
-            class="w-[7px] h-[7px] rounded-full"
-          ></span>
+          <span style="background: {PROVIDERS[key].dot};" class="dot"></span>
           {PROVIDERS[key].label}
         </button>
       {/each}
     </div>
 
-    <!-- settings -->
     <button
-      style="border: 1px solid var(--color-line); background: rgba(255,255,255,0.03);"
-      class="w-[34px] h-[34px] grid place-items-center rounded-[9px] text-t-mid cursor-pointer transition-all duration-150 hover:text-t-hi"
+      class="icon gear"
       aria-label="Settings"
       onclick={onOpenSettings}
-      onmouseenter={gearEnter}
-      onmouseleave={gearLeave}
       title="Settings"
       type="button"
     >
@@ -199,16 +109,9 @@
       </svg>
     </button>
 
-    <span class="w-px h-5 bg-line mx-0.5"></span>
+    <span class="gap"></span>
 
-    <!-- window controls -->
-    <button
-      class="w-[30px] h-[30px] grid place-items-center rounded-lg text-t-mid cursor-pointer transition-all duration-150 hover:text-t-hi hover:bg-white/[0.08]"
-      aria-label="Minimize"
-      onclick={minimize}
-      title="Minimize"
-      type="button"
-    >
+    <button class="icon" aria-label="Minimize" onclick={minimize} title="Minimize" type="button">
       <svg height="11" viewBox="0 0 12 12" width="11">
         <line
           stroke="currentColor"
@@ -221,13 +124,7 @@
         />
       </svg>
     </button>
-    <button
-      class="w-[30px] h-[30px] grid place-items-center rounded-lg text-t-mid cursor-pointer transition-all duration-150 hover:text-t-hi hover:bg-white/[0.08]"
-      aria-label="Maximize"
-      onclick={toggleMax}
-      title="Maximize"
-      type="button"
-    >
+    <button class="icon" aria-label="Maximize" onclick={toggleMax} title="Maximize" type="button">
       <svg height="11" viewBox="0 0 12 12" width="11">
         <rect
           fill="none"
@@ -241,17 +138,7 @@
         />
       </svg>
     </button>
-    <button
-      style="--hover: rgba(232,72,72,0.75);"
-      class="w-[30px] h-[30px] grid place-items-center rounded-lg text-t-mid cursor-pointer transition-all duration-150 hover:text-white"
-      aria-label="Close"
-      onclick={close}
-      onmouseenter={(e) =>
-        ((e.currentTarget as HTMLElement).style.background = 'rgba(232,72,72,0.75)')}
-      onmouseleave={(e) => ((e.currentTarget as HTMLElement).style.background = 'transparent')}
-      title="Close"
-      type="button"
-    >
+    <button class="icon close" aria-label="Close" onclick={close} title="Close" type="button">
       <svg height="11" viewBox="0 0 12 12" width="11">
         <line
           stroke="currentColor"
@@ -274,3 +161,109 @@
     </button>
   </div>
 </header>
+
+<style>
+  .bar {
+    position: relative;
+    z-index: 10;
+    flex-shrink: 0;
+    height: 60px;
+    padding: 0 12px 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .name {
+    font-family: var(--font-display);
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--color-t-hi);
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .switch {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, 96px);
+    margin-right: 8px;
+    padding: 3px;
+    border-radius: 11px;
+    background: color-mix(in oklab, var(--color-ink-0) 72%, transparent);
+  }
+  .thumb {
+    position: absolute;
+    left: 3px;
+    top: 3px;
+    bottom: 3px;
+    width: 96px;
+    border-radius: 8px;
+    background: color-mix(in oklab, var(--accent) 26%, var(--color-ink-2));
+    transition: transform 0.45s var(--ease-land);
+  }
+  .switch button {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 34px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-t-mid);
+    cursor: pointer;
+    transition: color 0.2s ease;
+  }
+  .switch button:hover:enabled,
+  .switch button.active {
+    color: var(--color-t-hi);
+  }
+  .switch button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .icon {
+    width: 38px;
+    height: 38px;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    color: var(--color-t-mid);
+    cursor: pointer;
+    transition:
+      background 0.2s ease,
+      color 0.2s ease;
+  }
+  .icon:hover {
+    color: var(--color-t-hi);
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .icon.close:hover {
+    color: #fff;
+    background: #d63f45;
+  }
+  .gear svg {
+    width: 19px;
+    height: 19px;
+    transition: transform 0.6s var(--ease-land);
+  }
+  .gear:hover svg {
+    transform: rotate(90deg);
+  }
+  .gap {
+    width: 12px;
+  }
+</style>

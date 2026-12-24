@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import SageOrb from './SageOrb.svelte';
   import {
     PROVIDERS,
     getProvider,
@@ -270,8 +271,8 @@
 {#if open}
   <!-- svelte-ignore a11y_interactive_supports_focus (the backdrop closes on click and Escape is handled on the window, so the container takes no tabindex) -->
   <div
-    style="background: rgba(6, 6, 8, 0.62); backdrop-filter: blur(6px);"
-    class="absolute inset-0 z-[60] flex items-center justify-center"
+    style="background: color-mix(in oklab, var(--color-ink-0) 66%, transparent); backdrop-filter: blur(14px);"
+    class="backdrop absolute inset-0 z-[60] flex items-center justify-center"
     aria-label="Settings"
     aria-modal="true"
     onclick={onBackdrop}
@@ -280,19 +281,14 @@
   >
     <div
       style="background: var(--color-ink-1); box-shadow: 0 30px 70px rgba(0,0,0,0.6);"
-      class="w-[680px] max-w-[92%] h-[560px] max-h-[92%] rounded-2xl border border-line overflow-hidden flex flex-col"
+      class="modal w-[780px] max-w-[92%] h-[620px] max-h-[92%] rounded-2xl border border-line overflow-hidden flex flex-col"
     >
       <!-- header -->
       <div class="flex items-center gap-3 px-[22px] py-[15px] border-b border-line">
+        <SageOrb size={26} />
+        <span class="font-display text-[18px] font-semibold text-t-hi"> Settings </span>
         <span
-          style="background: radial-gradient(circle at 50% 38%, #fff 0%, color-mix(in oklab, var(--accent) 85%, white) 26%, var(--accent) 60%, transparent 100%); box-shadow: 0 0 14px -3px var(--accent);"
-          class="relative w-[22px] h-[22px] rounded-full shrink-0"
-        ></span>
-        <span class="font-display text-[15px] font-semibold tracking-[0.04em] text-t-hi">
-          Settings
-        </span>
-        <span
-          class="font-mono text-[9px] text-t-lo px-[6px] py-[2px] rounded border border-line leading-tight"
+          class="text-[12.5px] text-t-lo px-[6px] py-[2px] rounded border border-line leading-tight"
         >
           SAGE · {VERSION}
         </span>
@@ -329,24 +325,26 @@
         <!-- left nav -->
         <div
           style="background: rgba(255,255,255,0.012);"
-          class="w-[178px] shrink-0 border-r border-line p-3 flex flex-col gap-1"
+          class="w-[190px] shrink-0 p-3 flex flex-col gap-1"
         >
           {#each NAV as item (item.key)}
             {const on = $derived(section === item.key)}
             <button
-              style="color: {on ? 'var(--accent)' : 'var(--color-t-mid)'}; background: {on
+              style="color: {on
+                ? 'var(--color-accent-text)'
+                : 'var(--color-t-mid)'}; background: {on
                 ? 'color-mix(in oklab, var(--accent) 13%, transparent)'
                 : 'transparent'}; border: 1px solid {on
                 ? 'color-mix(in oklab, var(--accent) 26%, transparent)'
                 : 'transparent'};"
-              class="flex items-center gap-[10px] px-3 py-[9px] rounded-[9px] text-[13px] font-medium cursor-pointer transition-colors duration-150 text-left"
+              class="flex items-center gap-[10px] px-3 py-[9px] rounded-[9px] text-[14.5px] font-medium cursor-pointer transition-colors duration-150 text-left"
               onclick={() => (section = item.key)}
               type="button"
             >
               {item.label}
             </button>
           {/each}
-          <div class="mt-auto font-mono text-[9px] text-t-lo leading-relaxed">
+          <div class="mt-auto text-[12.5px] text-t-lo leading-relaxed">
             bring-your-own-AI<br />no account · no telemetry
           </div>
         </div>
@@ -354,8 +352,8 @@
         <!-- content -->
         <div class="flex-1 min-w-0 overflow-y-auto px-6 py-5">
           {#if section === 'providers'}
-            <h2 class="font-display text-[16px] font-semibold text-t-hi mb-1">AI providers</h2>
-            <p class="text-[12.5px] text-t-mid mb-5">
+            <h2 class="font-display text-[19px] font-semibold text-t-hi mb-1">AI providers</h2>
+            <p class="text-[14px] text-t-mid mb-5">
               Sage runs on your own key and CLIs. After installing or signing in to a CLI, press
               Re-check.
             </p>
@@ -367,13 +365,12 @@
             >
               <div class="flex items-center gap-[10px] mb-3">
                 <span
-                  style="background: {PROVIDERS.gemini.dot}; box-shadow: 0 0 6px {PROVIDERS.gemini
-                    .dot};"
+                  style="background: {PROVIDERS.gemini.dot};"
                   class="w-[9px] h-[9px] rounded-full"
                 ></span>
                 <div class="min-w-0">
-                  <div class="text-[13.5px] font-semibold text-t-hi">Gemini</div>
-                  <div class="font-mono text-[10.5px] text-t-lo">
+                  <div class="text-[15px] font-semibold text-t-hi">Gemini</div>
+                  <div class="text-[12.5px] text-t-lo">
                     {modelName(availability, 'gemini')} · API
                   </div>
                 </div>
@@ -383,11 +380,11 @@
                   <span class="ml-auto pill warn">Key needed</span>
                 {/if}
               </div>
-              <div class="text-[11.5px] text-t-mid mb-1.5">API key</div>
+              <div class="text-[13.5px] text-t-mid mb-1.5">API key</div>
               <div class="relative">
                 <input
                   style="background: rgba(0,0,0,0.22);"
-                  class="w-full pl-[13px] pr-[38px] py-[10px] rounded-[10px] border border-line text-t-hi font-mono text-[11.5px] outline-none transition-colors placeholder:text-t-lo focus:border-accent"
+                  class="w-full pl-[13px] pr-[38px] py-[10px] rounded-[10px] border border-line text-t-hi text-[13.5px] outline-none transition-colors placeholder:text-t-lo focus:border-[var(--accent)]"
                   onblur={saveKey}
                   onkeydown={(e) => e.key === 'Enter' && saveKey()}
                   placeholder={availability.gemini
@@ -438,24 +435,37 @@
                 </button>
               </div>
               <div class="flex items-center justify-between mt-1.5">
-                <span class="font-mono text-[9.5px] text-t-lo">
+                <span class="text-[12.5px] text-t-lo">
                   stored locally · sent only to Google{keySaving ? ' · saving…' : ''}
                 </span>
                 <button
-                  style="color: var(--accent);"
-                  class="text-[11px] cursor-pointer"
+                  style="color: var(--color-accent-text);"
+                  class="flex items-center gap-1 text-[13px] cursor-pointer"
                   onclick={() => {
                     openLink(KEY_URL);
                   }}
                   type="button"
                 >
-                  Get a key ↗
+                  Get a key
+                  <svg
+                    aria-hidden="true"
+                    fill="none"
+                    height="10"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="1.4"
+                    viewBox="0 0 10 10"
+                    width="10"
+                  >
+                    <path d="M2 8 8 2M3.2 2H8v4.8" />
+                  </svg>
                 </button>
               </div>
-              <div class="text-[11.5px] text-t-mid mt-3 mb-1.5">Model</div>
+              <div class="text-[13.5px] text-t-mid mt-3 mb-1.5">Model</div>
               <select
                 style="background: rgba(0,0,0,0.22); color-scheme: dark;"
-                class="w-full px-[13px] py-[10px] rounded-[10px] border border-line text-t-hi font-mono text-[11.5px] outline-none cursor-pointer transition-colors focus:border-accent"
+                class="w-full px-[13px] py-[10px] rounded-[10px] border border-line text-t-hi text-[13.5px] outline-none cursor-pointer transition-colors focus:border-[var(--accent)]"
                 aria-label="Gemini model"
                 bind:value={modelChoice}
               >
@@ -468,7 +478,7 @@
               {#if modelChoice === 'custom'}
                 <input
                   style="background: rgba(0,0,0,0.22);"
-                  class="w-full mt-2 px-[13px] py-[10px] rounded-[10px] border border-line text-t-hi font-mono text-[11.5px] outline-none transition-colors placeholder:text-t-lo focus:border-accent"
+                  class="w-full mt-2 px-[13px] py-[10px] rounded-[10px] border border-line text-t-hi text-[13.5px] outline-none transition-colors placeholder:text-t-lo focus:border-[var(--accent)]"
                   aria-label="Custom Gemini model"
                   placeholder="Gemini model id"
                   spellcheck="false"
@@ -483,14 +493,11 @@
               style="background: rgba(255,255,255,0.014);"
               class="rounded-[13px] border border-line px-4 py-[13px] mb-3 flex items-center gap-[10px]"
             >
-              <span
-                style="background: {PROVIDERS.claude.dot}; box-shadow: 0 0 6px {PROVIDERS.claude
-                  .dot};"
-                class="w-[9px] h-[9px] rounded-full"
+              <span style="background: {PROVIDERS.claude.dot};" class="w-[9px] h-[9px] rounded-full"
               ></span>
               <div class="min-w-0">
-                <div class="text-[13.5px] font-semibold text-t-hi">Claude</div>
-                <div class="font-mono text-[10.5px] text-t-lo">
+                <div class="text-[15px] font-semibold text-t-hi">Claude</div>
+                <div class="text-[12.5px] text-t-lo">
                   {modelName(availability, 'claude')} · CLI{availability.claude_where
                     ? ` · ${availability.claude_where}`
                     : ''}
@@ -506,14 +513,11 @@
               style="background: rgba(255,255,255,0.014);"
               class="rounded-[13px] border border-line px-4 py-[13px] mb-3 flex items-center gap-[10px]"
             >
-              <span
-                style="background: {PROVIDERS.openai.dot}; box-shadow: 0 0 6px {PROVIDERS.openai
-                  .dot};"
-                class="w-[9px] h-[9px] rounded-full"
+              <span style="background: {PROVIDERS.openai.dot};" class="w-[9px] h-[9px] rounded-full"
               ></span>
               <div class="min-w-0">
-                <div class="text-[13.5px] font-semibold text-t-hi">OpenAI · Codex</div>
-                <div class="font-mono text-[10.5px] text-t-lo">
+                <div class="text-[15px] font-semibold text-t-hi">OpenAI · Codex</div>
+                <div class="text-[12.5px] text-t-lo">
                   {modelName(availability, 'openai')} · CLI{availability.openai_where
                     ? ` · ${availability.openai_where}`
                     : ''}
@@ -526,17 +530,18 @@
 
             <!-- CLI detail + recheck -->
             <div class="flex items-center justify-between mb-5">
-              <span class="font-mono text-[9.5px] text-t-lo max-w-[60%]">
+              <span class="text-[12.5px] text-t-lo max-w-[60%]">
                 CLIs detected on PATH, then inside WSL.
               </span>
               <button
                 style="background: var(--color-ink-2);"
-                class="flex items-center gap-[7px] px-[13px] py-[8px] rounded-[9px] border border-line text-[12px] text-t-mid cursor-pointer transition-colors hover:text-t-hi disabled:opacity-60"
+                class="flex items-center gap-[7px] px-[13px] py-[8px] rounded-[9px] border border-line text-[13.5px] text-t-mid cursor-pointer transition-colors hover:text-t-hi disabled:opacity-60"
                 disabled={rechecking}
                 onclick={recheck}
                 type="button"
               >
                 <svg
+                  class="ambient"
                   class:spin={rechecking}
                   fill="none"
                   height="13"
@@ -554,7 +559,7 @@
             </div>
 
             <!-- default provider -->
-            <div class="text-[12.5px] text-t-mid mb-2">
+            <div class="text-[14px] text-t-mid mb-2">
               Default provider <span class="text-t-lo">— used when the overlay opens</span>
             </div>
             <div class="flex gap-[7px]">
@@ -570,7 +575,7 @@
                     : 'rgba(255,255,255,0.02)'}; color: {active
                     ? 'var(--color-t-hi)'
                     : 'var(--color-t-mid)'}; opacity: {avail ? 1 : 0.4};"
-                  class="flex-1 flex items-center justify-center gap-[7px] py-[10px] rounded-[9px] text-[12.5px] font-medium transition-colors duration-150"
+                  class="flex-1 flex items-center justify-center gap-[7px] py-[10px] rounded-[9px] text-[14px] font-medium transition-colors duration-150"
                   class:cursor-not-allowed={!avail}
                   class:cursor-pointer={avail}
                   disabled={!avail}
@@ -581,8 +586,7 @@
                   type="button"
                 >
                   <span
-                    style="background: {PROVIDERS[key].dot}; box-shadow: 0 0 6px {PROVIDERS[key]
-                      .dot};"
+                    style="background: {PROVIDERS[key].dot};"
                     class="w-[7px] h-[7px] rounded-full"
                   ></span>
                   {PROVIDERS[key].label}
@@ -590,25 +594,25 @@
               {/each}
             </div>
           {:else if section === 'hotkeys'}
-            <h2 class="font-display text-[16px] font-semibold text-t-hi mb-1">Global hotkeys</h2>
-            <p class="text-[12.5px] text-t-mid mb-5">
+            <h2 class="font-display text-[19px] font-semibold text-t-hi mb-1">Global hotkeys</h2>
+            <p class="text-[14px] text-t-mid mb-5">
               Work from inside any game while Sage runs in the background.
             </p>
             {#each HOTKEYS as h (h.title)}
               <div class="py-[15px] border-b border-line-2">
-                <div class="flex items-center">
+                <div class="flex items-center gap-4">
                   <div class="min-w-0">
-                    <div class="text-[13.5px] font-semibold text-t-hi">{h.title}</div>
-                    <div class="text-[12px] text-t-mid">{h.sub}</div>
+                    <div class="text-[15px] font-semibold text-t-hi">{h.title}</div>
+                    <div class="text-[13.5px] text-t-mid">{h.sub}</div>
                   </div>
                   <div class="ml-auto flex items-center gap-[6px]">
-                    <span class="keycap">Ctrl</span><span class="text-t-lo text-[11px]">+</span>
-                    <span class="keycap">Shift</span><span class="text-t-lo text-[11px]">+</span>
+                    <span class="keycap">Ctrl</span><span class="text-t-lo text-[13px]">+</span>
+                    <span class="keycap">Shift</span><span class="text-t-lo text-[13px]">+</span>
                     <span class="keycap accent">{h.keys}</span>
                   </div>
                 </div>
                 {#if failedHotkeys.includes(`Ctrl+Shift+${h.keys}`)}
-                  <div style="color: var(--color-err);" class="mt-2 text-right text-[11.5px]">
+                  <div style="color: var(--color-err);" class="mt-2 text-right text-[13.5px]">
                     Could not be registered — another app may be using it. Close it and restart
                     Sage.
                   </div>
@@ -632,21 +636,21 @@
               >
                 <circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.01" />
               </svg>
-              <span class="text-[12px] text-t-mid leading-relaxed">
-                Chords are fixed in this build (they avoid <span class="font-mono text-[11px]">
+              <span class="text-[13.5px] text-t-mid leading-relaxed">
+                Chords are fixed in this build (they avoid <span class="text-[13px]">
                   Ctrl+Alt
                 </span> / AltGr conflicts). Rebinding lands in a later update.
               </span>
             </div>
           {:else if section === 'launcher'}
-            <h2 class="font-display text-[16px] font-semibold text-t-hi mb-1">Launcher</h2>
-            <p class="text-[12.5px] text-t-mid mb-5">How Sage behaves on your desktop.</p>
+            <h2 class="font-display text-[19px] font-semibold text-t-hi mb-1">Launcher</h2>
+            <p class="text-[14px] text-t-mid mb-5">How Sage behaves on your desktop.</p>
             {#each TOGGLES as t (t.key)}
               {const on = $derived(settings[t.key] as boolean)}
-              <div class="flex items-center py-[15px] border-b border-line-2">
+              <div class="flex items-center gap-4 py-[15px] border-b border-line-2">
                 <div class="min-w-0">
-                  <div class="text-[13.5px] font-semibold text-t-hi">{t.label}</div>
-                  <div class="text-[12px] text-t-mid">{t.sub}</div>
+                  <div class="text-[15px] font-semibold text-t-hi">{t.label}</div>
+                  <div class="text-[13.5px] text-t-mid">{t.sub}</div>
                 </div>
                 <button
                   style="background: {on ? 'var(--accent)' : 'rgba(255,255,255,0.13)'};"
@@ -667,7 +671,7 @@
             <div class="py-[15px]">
               <button
                 style="background: var(--color-ink-2);"
-                class="px-[14px] py-[9px] rounded-[10px] border border-line text-[12.5px] text-t-mid cursor-pointer transition-colors hover:text-t-hi disabled:opacity-50 disabled:cursor-default"
+                class="px-[14px] py-[9px] rounded-[10px] border border-line text-[14px] text-t-mid cursor-pointer transition-colors hover:text-t-hi disabled:opacity-50 disabled:cursor-default"
                 disabled={deleting}
                 onclick={deleteSavedChats}
                 type="button"
@@ -675,23 +679,18 @@
                 Delete all saved chats
               </button>
               {#if deletionResult}
-                <div class="mt-2 text-[12px] text-t-mid">{deletionResult}</div>
+                <div class="mt-2 text-[13.5px] text-t-mid">{deletionResult}</div>
               {/if}
             </div>
           {:else}
             <div class="flex items-center gap-[14px] mb-4">
-              <span
-                style="background: radial-gradient(circle at 50% 38%, #fff 0%, color-mix(in oklab, var(--accent) 85%, white) 26%, var(--accent) 60%, transparent 100%); box-shadow: 0 0 26px -4px var(--accent);"
-                class="relative w-[46px] h-[46px] rounded-full shrink-0"
-              ></span>
+              <SageOrb size={56} />
               <div>
-                <div class="font-display text-[20px] font-bold tracking-[0.06em] text-t-hi">
-                  SAGE
-                </div>
-                <div class="font-mono text-[10.5px] text-t-lo">{VERSION} · external overlay</div>
+                <div class="font-display text-[24px] font-bold text-t-hi">SAGE</div>
+                <div class="text-[12.5px] text-t-lo">{VERSION} · external overlay</div>
               </div>
             </div>
-            <p class="text-[13px] text-t-mid leading-relaxed mb-4">
+            <p class="text-[14.5px] text-t-mid leading-relaxed mb-4">
               A lightweight in-game AI companion. Sage runs as its own transparent window composited
               over your game — no injection, no account, no telemetry. Bring your own Gemini key or
               Claude / Codex CLI.
@@ -700,20 +699,20 @@
               <div
                 class="flex items-center justify-between px-[15px] py-[11px] border-b border-line-2"
               >
-                <span class="text-[12.5px] text-t-mid">Data folder</span>
-                <span class="font-mono text-[10.5px] text-t-lo">
+                <span class="text-[14px] text-t-mid">Data folder</span>
+                <span class="text-[12.5px] text-t-lo">
                   %APPDATA%\com.aigamecompanion.launcher
                 </span>
               </div>
               <div class="flex items-center justify-between px-[15px] py-[11px]">
-                <span class="text-[12.5px] text-t-mid">Capture backend</span>
-                <span class="font-mono text-[10.5px] text-t-lo">Windows.Graphics.Capture</span>
+                <span class="text-[14px] text-t-mid">Capture backend</span>
+                <span class="text-[12.5px] text-t-lo">Windows.Graphics.Capture</span>
               </div>
             </div>
             <div class="flex gap-[10px]">
               <button
                 style="background: var(--color-ink-2);"
-                class="flex-1 py-[11px] rounded-[10px] border border-line text-[12.5px] text-t-mid cursor-pointer transition-colors hover:text-t-hi"
+                class="flex-1 py-[11px] rounded-[10px] border border-line text-[14px] text-t-mid cursor-pointer transition-colors hover:text-t-hi"
                 onclick={openConfigFolder}
                 type="button"
               >
@@ -721,7 +720,7 @@
               </button>
               <button
                 style="background: var(--color-ink-2);"
-                class="flex-1 py-[11px] rounded-[10px] border border-line text-[12.5px] text-t-mid cursor-pointer transition-colors hover:text-t-hi"
+                class="flex-1 py-[11px] rounded-[10px] border border-line text-[14px] text-t-mid cursor-pointer transition-colors hover:text-t-hi"
                 onclick={openLogs}
                 type="button"
               >
@@ -735,21 +734,21 @@
       <!-- footer -->
       <div class="flex items-center px-[22px] py-[13px] border-t border-line">
         {#if saveError}
-          <span style="color: var(--color-err);" class="text-[11.5px] mr-auto">{saveError}</span>
+          <span style="color: var(--color-err);" class="text-[13.5px] mr-auto">{saveError}</span>
         {:else}
-          <span class="font-mono text-[10px] text-t-lo mr-auto">Save applies these settings</span>
+          <span class="text-[12.5px] text-t-lo mr-auto">Save applies these settings</span>
         {/if}
         <div class="flex gap-[10px]">
           <button
-            class="px-4 py-2 rounded-[9px] text-[12.5px] font-medium text-t-mid cursor-pointer transition-colors hover:text-t-hi hover:bg-white/[0.05]"
+            class="px-4 py-2 rounded-[9px] text-[14px] font-medium text-t-mid cursor-pointer transition-colors hover:text-t-hi hover:bg-white/[0.05]"
             onclick={() => void closeModal()}
             type="button"
           >
             Cancel
           </button>
           <button
-            style="background: var(--accent); color: #0b0b0d;"
-            class="px-[18px] py-2 rounded-[9px] text-[12.5px] font-semibold cursor-pointer transition-all enabled:hover:brightness-110 disabled:opacity-60"
+            style="background: var(--accent); color: var(--color-on-accent);"
+            class="px-[18px] py-2 rounded-[9px] text-[14px] font-semibold cursor-pointer transition-all enabled:hover:brightness-110 disabled:opacity-60"
             disabled={saving}
             onclick={save}
             type="button"
@@ -763,12 +762,29 @@
 {/if}
 
 <style>
+  .backdrop {
+    animation: veil 0.3s ease;
+  }
+  @keyframes veil {
+    from {
+      opacity: 0;
+    }
+  }
+  .modal {
+    animation: open 0.45s var(--ease-land);
+  }
+  @keyframes open {
+    from {
+      opacity: 0;
+      transform: translateY(24px) scale(0.96);
+    }
+  }
   .pill {
     display: inline-flex;
     align-items: center;
     padding: 3px 10px;
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 500;
     white-space: nowrap;
   }
@@ -786,21 +802,6 @@
     color: var(--color-t-lo);
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid var(--color-line);
-  }
-  .keycap {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--color-t-hi);
-    padding: 4px 9px;
-    border-radius: 7px;
-    background: var(--color-ink-3);
-    border: 1px solid var(--color-line);
-    box-shadow: 0 1.5px 0 rgba(0, 0, 0, 0.4);
-  }
-  .keycap.accent {
-    color: var(--accent);
-    border-color: color-mix(in oklab, var(--accent) 34%, transparent);
-    background: color-mix(in oklab, var(--accent) 12%, transparent);
   }
   /* The dropdown list inherits the select's translucent background, which the
      webview paints over a light popup; give the options an opaque dark one. */

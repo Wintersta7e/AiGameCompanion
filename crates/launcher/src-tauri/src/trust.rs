@@ -327,7 +327,7 @@ mod tests {
     }
 
     /// The page policy both windows load under.
-    const CSP: &str = "default-src 'self' https://tauri.localhost; img-src 'self' https://cdn.cloudflare.steamstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' https://tauri.localhost; connect-src ipc: http://ipc.localhost https://tauri.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'";
+    const CSP: &str = "default-src 'self' https://tauri.localhost; img-src 'self' https://cdn.cloudflare.steamstatic.com; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' https://tauri.localhost; connect-src ipc: http://ipc.localhost https://tauri.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'";
 
     fn tauri_config() -> serde_json::Value {
         serde_json::from_str(include_str!("../tauri.conf.json")).unwrap()

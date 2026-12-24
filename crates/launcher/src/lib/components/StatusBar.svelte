@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
   import { getVersion } from '@tauri-apps/api/app';
+  import { getFailedHotkeys, loadFailedHotkeys } from '../stores/game-view.svelte';
   import { formatHotkeyStatus } from '../utils/format';
 
   interface Props {
@@ -12,8 +12,8 @@
 
   let version = $state('…');
   // Hotkeys that failed to register; null until the backend has answered.
-  let failedHotkeys = $state<string[] | null>(null);
-  let hotkeyDot = $derived(failedHotkeys?.length === 0 ? 'var(--color-ok)' : 'var(--color-err)');
+  let failedHotkeys = $derived(getFailedHotkeys());
+  let hotkeysFailed = $derived((failedHotkeys?.length ?? 0) > 0);
 
   onMount(async () => {
     try {
@@ -21,24 +21,19 @@
     } catch {
       version = '2.0.0';
     }
-    try {
-      failedHotkeys = await invoke<string[]>('hotkey_status');
-    } catch (err) {
-      console.error('Failed to read the hotkey status:', err);
-    }
   });
+  onMount(loadFailedHotkeys);
 </script>
 
 <footer
-  style="background: rgba(9, 9, 11, 0.78); backdrop-filter: blur(10px);"
-  class="h-[34px] flex items-center justify-between px-[18px] shrink-0 border-t border-line font-mono text-[10.5px] text-t-lo"
+  class="relative h-[32px] flex items-center justify-between px-[28px] shrink-0 text-[12.5px] text-t-lo"
 >
-  <div class="flex items-center gap-[14px]">
+  <div class="flex items-center gap-[18px]">
     {#if failedHotkeys}
-      <span class="flex items-center gap-1.5">
+      <span class="flex items-center gap-2" class:text-err={hotkeysFailed}>
         <span
-          style="background: {hotkeyDot}; box-shadow: 0 0 6px {hotkeyDot};"
-          class="w-1.5 h-1.5 rounded-full"
+          style="background: {hotkeysFailed ? 'var(--color-err)' : 'var(--color-ok)'};"
+          class="w-[7px] h-[7px] rounded-full"
         ></span>
         {formatHotkeyStatus(failedHotkeys)}
       </span>

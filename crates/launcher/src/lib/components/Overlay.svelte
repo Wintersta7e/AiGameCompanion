@@ -1759,7 +1759,7 @@
     border-radius: 13px;
     padding: 6px;
     box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.75);
-    animation: fade-up 0.14s ease both;
+    animation: rise-in 0.14s ease both;
   }
   .dropdown-head {
     font-family: var(--font-mono);
@@ -2184,5 +2184,16 @@
     color: var(--color-t-hi);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  @keyframes pulse-soft {
+    0%,
+    100% {
+      opacity: 0.82;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.07);
+    }
   }
 </style>

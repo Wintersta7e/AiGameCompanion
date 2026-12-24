@@ -41,32 +41,22 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
-  r /= 255;
-  g /= 255;
-  b /= 255;
-  const max = Math.max(r, g, b),
-    min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  let h = 0,
-    s = 0;
-  if (max !== min) {
-    const d = max - min;
-    s = d / (l > 0.5 ? 2 - max - min : max + min);
-    switch (max) {
-      case r:
-        h = (g - b) / d + (g < b ? 6 : 0);
-        break;
-      case g:
-        h = (b - r) / d + 2;
-        break;
-      default:
-        h = (r - g) / d + 4;
-        break;
-    }
-    h /= 6;
-  }
-  return [h * 360, s, l];
+/** One sRGB channel, 0 to 255, as linear light. */
+function linear(channel: number): number {
+  const v = channel / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+}
+
+/** The OKLCH hue, in degrees, of an sRGB color: the hue `oklch()` below is given. */
+function oklchHue(r: number, g: number, b: number): number {
+  const [lr, lg, lb] = [linear(r), linear(g), linear(b)];
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const greenRed = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const blueYellow = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  const hue = (Math.atan2(blueYellow, greenRed) * 180) / Math.PI;
+  return (hue + 360) % 360;
 }
 
 export async function dominantAccent(src: string): Promise<string> {
@@ -101,7 +91,35 @@ export async function dominantAccent(src: string): Promise<string> {
     n += wt;
   }
   if (n === 0) throw new Error('no vibrant pixels');
-  const [hue] = rgbToHsl(r / n, g / n, b / n);
+  const hue = oklchHue(r / n, g / n, b / n);
   // normalise to a consistent, comfortable accent regardless of source vividness
   return `oklch(0.74 0.155 ${Math.round(hue)})`;
+}
+
+/**
+ * Where a game's color is kept. The panel gets the name cleaned of invisible
+ * characters and cut by the backend, so only the first letters and digits
+ * count: they are the same in both windows.
+ */
+function storageKey(gameName: string): string {
+  const letters = gameName.match(/(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/gu) ?? [];
+  return `accent:${letters.slice(0, 100).join('') || gameName}`;
+}
+
+/** Keeps a game's color for the panel, which has no cover to read it from. */
+export function rememberAccent(gameName: string, accent: string): void {
+  try {
+    localStorage.setItem(storageKey(gameName), accent);
+  } catch {
+    /* storage is off: the panel shows a hashed hue */
+  }
+}
+
+/** The color the launcher last showed for this game, if any. */
+export function recallAccent(gameName: string): string | null {
+  try {
+    return localStorage.getItem(storageKey(gameName));
+  } catch {
+    return null;
+  }
 }

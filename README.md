@@ -171,8 +171,8 @@ the provider you chose, whose own terms and privacy rules apply.
   it in Settings and delete it from the file.
 - Your game list, play time and settings.
 
-**Other connections.** The app loads its fonts from Google Fonts and game covers
-from Steam's servers. It has no user account and collects no usage data.
+**Other connections.** The app loads game covers from Steam's servers. It has no
+user account and collects no usage data.
 
 ## Limits
 

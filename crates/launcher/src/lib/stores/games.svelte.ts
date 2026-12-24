@@ -21,6 +21,8 @@ let selectedGameId = $state<string | null>(null);
 let searchQuery = $state<string>('');
 let isLoading = $state<boolean>(true);
 let error = $state<string | null>(null);
+// Why the log did not open; shown with the game it was asked from.
+let logsError = $state<string | null>(null);
 
 export function getGames(): Game[] {
   return games;
@@ -43,7 +45,14 @@ export function getError(): string | null {
 }
 
 export function setSelectedGameId(id: string | null): void {
+  if (id !== selectedGameId) logsError = null;
   selectedGameId = id;
+}
+
+/** Takes a new library; a selected game that is no longer in it gives way to the first. */
+function showLibrary(library: Game[]): void {
+  games = library;
+  if (library.every((g) => g.id !== selectedGameId)) setSelectedGameId(library[0]?.id ?? null);
 }
 
 export function setSearchQuery(query: string): void {
@@ -54,12 +63,7 @@ export async function loadGames(): Promise<void> {
   isLoading = true;
   error = null;
   try {
-    const result = await invoke<Game[]>('get_games');
-    games = result;
-    const first = result[0];
-    if (first && selectedGameId === null) {
-      selectedGameId = first.id;
-    }
+    showLibrary(await invoke<Game[]>('get_games'));
   } catch (err) {
     console.error('Failed to load games:', err);
     error = String(err);
@@ -72,12 +76,7 @@ export async function scanGames(): Promise<void> {
   isLoading = true;
   error = null;
   try {
-    const result = await invoke<Game[]>('scan_games');
-    games = result;
-    const first = result[0];
-    if (first && selectedGameId === null) {
-      selectedGameId = first.id;
-    }
+    showLibrary(await invoke<Game[]>('scan_games'));
   } catch (err) {
     console.error('Failed to scan games:', err);
     error = String(err);
@@ -111,7 +110,7 @@ void listen<string>('game-linked', (event) => {
 // "Scan failed" panel.
 async function refreshGames(): Promise<void> {
   try {
-    games = await invoke<Game[]>('get_games');
+    showLibrary(await invoke<Game[]>('get_games'));
   } catch (err) {
     console.error('Failed to refresh games:', err);
   }
@@ -153,6 +152,8 @@ export async function launchGame(gameId: string): Promise<void> {
   // updated the status while we awaited.
   gameStatuses = { ...gameStatuses, [gameId]: 'launching' };
   launchErrors = { ...launchErrors, [gameId]: '' };
+  // It would hide why this launch failed: one box shows either.
+  logsError = null;
   launchesInFlight.add(gameId);
   try {
     await invoke<string>('launch_game', { gameId });
@@ -162,5 +163,20 @@ export async function launchGame(gameId: string): Promise<void> {
     launchErrors = { ...launchErrors, [gameId]: String(err) };
   } finally {
     launchesInFlight.delete(gameId);
+  }
+}
+
+export function getLogsError(): string | null {
+  return logsError;
+}
+
+/** Opens launcher.log. */
+export async function openLogs(): Promise<void> {
+  const askedFrom = selectedGameId;
+  logsError = null;
+  try {
+    await invoke('open_game_logs');
+  } catch (err) {
+    if (selectedGameId === askedFrom) logsError = String(err);
   }
 }
