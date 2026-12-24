@@ -6,6 +6,40 @@ App: the saved provider shows from the start and follows a choice made elsewhere
 App: the selected game colors the window, and motion rests without the focus run
 App: with no answer about the library the stored games load and no scan starts run
 LaunchButton: a game still launching can be launched again from its button run
+LayoutCinematic details: a game with every value shows each of them run
+LayoutCinematic details: a game without values says so and invents nothing run
+LayoutCinematic grid: it covers the page, moves in four directions and closes on Escape run
+LayoutCinematic hidden selection: a search changes no choice, and an arrow key takes the first match run
+LayoutCinematic states: a failed scan keeps the covers and shows whatever the search says run
+LayoutCinematic states: a first scan, a failed one and an empty library fill the page run
+LayoutCinematic states: a log that does not open is told until another game is chosen run
+LayoutCinematic states: an AI is first looked for, then missing, and Settings is one click away run
+LayoutCinematic states: launching, running and a launch that failed run
+LayoutCinematic states: the hotkey line gives way to the news that one is taken run
+LayoutCinematic: Enter starts the chosen game once, and only chooses another one run
+LayoutCinematic: on the shelf left and right move the choice, and the wheel moves the shelf run
+LayoutCockpit details: a game with every value shows each of them run
+LayoutCockpit details: a game without values says so and invents nothing run
+LayoutCockpit details: a library without play time has an empty ring and no rank run
+LayoutCockpit details: share and rank come from the library, and the ring shows the share run
+LayoutCockpit hidden selection: no cover is marked, and an arrow key takes the first match run
+LayoutCockpit states: a failed scan keeps the covers and shows whatever the search says run
+LayoutCockpit states: a first scan, an empty library and a failed scan each say so run
+LayoutCockpit states: a first session ends "Not started yet" while it runs run
+LayoutCockpit states: a log that does not open is told until another game is chosen run
+LayoutCockpit states: a missing AI is named, once the CLIs were looked for run
+LayoutCockpit states: a taken hotkey is not offered run
+LayoutCockpit states: launching, running and a launch that failed run
+LayoutCockpit: a large library has at most seven covers in the page run
+LayoutCockpit: a launch does not scramble the title again run
+LayoutCockpit: the arrow keys do nothing while Settings is open or a list has the focus run
+LayoutCockpit: the focus follows the choice, a double click starts the game run
+LayoutCockpit: the wheel turns one game at a time and leaves the focus of others alone run
+LayoutPicker choice: a layout that was left no longer listens run
+LayoutPicker choice: it applies at once and keeps the game, the search and Settings run
+LayoutPicker choice: it survives a restart, and an unknown one is Refined run
+LayoutPicker choice: the layouts are one group of radio buttons with a name each run
+LayoutPicker choice: with refused storage it holds for this run run
 LayoutRefined details: a game with every value shows each of them run
 LayoutRefined details: a game without values says so and invents nothing run
 LayoutRefined hidden selection: a search changes no choice, and an arrow key takes the first match run
@@ -71,6 +105,8 @@ companion store: a saved pick gives way to a later choice made in the overlay ru
 companion store: no provider is missing before the CLIs were looked for run
 countUp: counts to the number, and the next one goes on from what is shown run
 countUp: with reduced motion the number shows at once run
+decode: letters resolve left to right, spaces stay, and a composed one is never halved run
+decode: with reduced motion the title shows at once run
 dominantAccent: fails when the cover has no vivid pixel or cannot be read run
 dominantAccent: the hue of the vivid pixels, the most saturated first run
 drawn: a stale id changes nothing run

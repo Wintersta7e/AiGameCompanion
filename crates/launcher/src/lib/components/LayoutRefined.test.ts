@@ -101,7 +101,12 @@ const button = (label: string) =>
   [...target.querySelectorAll('button')].find((b) => b.textContent.includes(label));
 const rows = () => [...target.querySelectorAll<HTMLButtonElement>(':scope .list button')];
 const row = (name: string) => rows().find((b) => b.textContent.includes(name));
-const chosen = () => rows().filter((b) => b.getAttribute('aria-current') === 'true');
+/** Elements are compared by name: a failed assert would print the whole DOM behind them. */
+const named = (el: Element | null | undefined) => el?.querySelector('.name')?.textContent;
+const chosen = () =>
+  rows()
+    .filter((b) => b.getAttribute('aria-current') === 'true')
+    .map((b) => named(b));
 /** The value beside a label of the two columns. */
 const value = (label: string) => {
   const term = [...target.querySelectorAll('dt')].find((dt) => squeeze(dt.textContent) === label);
@@ -309,7 +314,7 @@ void test('LayoutRefined states: a failed scan keeps the list and shows whatever
 void test('LayoutRefined: the search narrows the list whatever the case, and a click selects', async () => {
   await fresh();
   await search('oRBIT');
-  assert.equal(row('Lanternfall Vale'), undefined);
+  assert.ok(row('Lanternfall Vale') === undefined, text());
   await click(row('Orbit Salvagers Nine'));
   assert.equal(games.getSelectedGameId(), orbit.id);
 
@@ -321,30 +326,30 @@ void test('LayoutRefined: the search narrows the list whatever the case, and a c
 
 void test('LayoutRefined hidden selection: a search changes no choice, and an arrow key takes the first match', async () => {
   await fresh();
-  assert.deepEqual(chosen(), [row('Lanternfall Vale')]);
+  assert.deepEqual(chosen(), ['Lanternfall Vale']);
   await search('o');
   assert.deepEqual(rows().length, 2, 'Orbit and Papercrown hold the letter');
   assert.equal(games.getSelectedGameId(), 'g1');
   assert.equal(squeeze(target.querySelector('h1')?.textContent), 'Lanternfall Vale');
   assert.deepEqual(chosen(), []);
-  assert.equal(target.querySelector('.glide'), null);
+  assert.ok(target.querySelector('.glide') === null, 'the mark of the choice is still there');
 
   await press(rows()[1], 'ArrowDown');
   assert.equal(games.getSelectedGameId(), orbit.id);
-  assert.deepEqual(chosen(), [row('Orbit Salvagers Nine')]);
+  assert.deepEqual(chosen(), ['Orbit Salvagers Nine']);
 });
 
 void test('LayoutRefined: arrow keys move the choice and the focus, a double click starts the game', async () => {
   await fresh();
-  const focused = () => window.document.activeElement as unknown as Element | null;
+  const focused = () => named(window.document.activeElement as unknown as Element | null);
   await press(rows()[0], 'ArrowDown');
   assert.equal(games.getSelectedGameId(), orbit.id);
-  assert.equal(focused(), rows()[1]);
+  assert.equal(focused(), 'Orbit Salvagers Nine');
   await press(rows()[1], 'ArrowUp');
   await press(rows()[0], 'ArrowUp');
   await press(rows()[0], 'Home');
   assert.equal(games.getSelectedGameId(), 'g1');
-  assert.equal(focused(), rows()[0]);
+  assert.equal(focused(), 'Lanternfall Vale');
 
   await send(rows()[1], new window.MouseEvent('dblclick', { bubbles: true }));
   assert.deepEqual(launches, [orbit.id]);

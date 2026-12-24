@@ -13,6 +13,7 @@ import {
   type ProviderState,
 } from './companion.svelte';
 import {
+  getGames,
   getGameStatus,
   getLaunchError,
   getLogsError,
@@ -96,6 +97,8 @@ interface AiWords {
   /** The provider, and the model it answers with. */
   provider: string;
   model: string;
+  /** Both in one line, or what to do while there is neither. */
+  engine: string;
   /** What Sage says while no game is starting or running. */
   line: string;
 }
@@ -103,15 +106,21 @@ interface AiWords {
 function aiWords(state: ProviderState, { label }: ProviderMeta, model: string): AiWords {
   switch (state) {
     case 'ready':
-      return { provider: label, model, line: 'Sage is ready' };
+      return { provider: label, model, engine: `${label}, ${model}`, line: 'Sage is ready' };
     case 'checking':
       return {
         provider: `${label}, checking${ELLIPSIS}`,
         model: `Checking${ELLIPSIS}`,
+        engine: `${label}, checking${ELLIPSIS}`,
         line: 'Sage is looking for its AI',
       };
     case 'missing':
-      return { provider: 'Not set up', model: 'None yet', line: 'Sage has no AI yet' };
+      return {
+        provider: 'Not set up',
+        model: 'None yet',
+        engine: 'Set up an AI',
+        line: 'Sage has no AI yet',
+      };
   }
 }
 
@@ -134,6 +143,8 @@ interface GameView {
   /** The provider's color; null when there is none to show. */
   providerDot: string | null;
   model: string;
+  /** Provider and model in one line; what to do while the AI is missing. */
+  engine: string;
   minutes: number;
   lastPlayed: string;
   source: string;
@@ -146,7 +157,7 @@ function read(): GameView | null {
   const words = STATUSES[status] ?? READY;
   const ai = getProviderState(getProvider());
   const meta = getProviderMeta();
-  const { provider, model, line } = aiWords(ai, meta, getModelName(getProvider()));
+  const { provider, model, engine, line } = aiWords(ai, meta, getModelName(getProvider()));
   const invites = words.line === null && ai !== 'missing' && sageHotkeyWorks();
   return {
     game,
@@ -163,6 +174,7 @@ function read(): GameView | null {
     provider,
     providerDot: ai === 'missing' ? null : meta.dot,
     model,
+    engine,
     minutes: game.play_time_minutes,
     lastPlayed: formatLastPlayed(game.last_played),
     source: formatSource(game.source),
@@ -174,4 +186,42 @@ const view = $derived.by(read);
 /** The selected game's view; null only while the library is empty. */
 export function getGameView(): GameView | null {
   return view;
+}
+
+/** Every hotkey, for a layout with room for all three; a taken one says so. */
+export function getAllHotkeys(): { key: string; label: string; taken: boolean }[] {
+  const [open, translate] = HOTKEYS;
+  return [open, { key: 'A', label: 'Ask about the screen' }, translate].map(({ key, label }) => {
+    const taken = failedHotkeys?.includes(`Ctrl+Shift+${key}`) === true;
+    return { key, label: taken ? `${label} (taken)` : label, taken };
+  });
+}
+
+interface PlayShare {
+  /** The selected game's part of all play time, 0 to 1. */
+  share: number;
+  /** The same in words, with its rank. */
+  note: string;
+}
+
+function readShare(): PlayShare {
+  if (!view) return { share: 0, note: '' };
+  const { game, minutes, status } = view;
+  if (minutes === 0) {
+    // The library learns of a first session when it ends; the status knows now.
+    const started = game.last_played !== null || status === 'linked';
+    return { share: 0, note: started ? '0% of your library' : 'Not started yet' };
+  }
+  const all = getGames().map((g) => g.play_time_minutes);
+  const share = minutes / all.reduce((sum, n) => sum + n, 0);
+  const percent = share < 0.01 ? 'Under 1%' : `${Math.round(share * 100)}%`;
+  const rank = all.filter((n) => n > minutes).length + 1;
+  return { share, note: `${percent} of your library, number ${rank}` };
+}
+
+const playShare = $derived.by(readShare);
+
+/** How much of the library's play time the selected game has. */
+export function getPlayShare(): PlayShare {
+  return playShare;
 }

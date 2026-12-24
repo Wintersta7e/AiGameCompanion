@@ -243,7 +243,7 @@ void test('Overlay: the translate hotkey focuses Translate and asks for its focu
     focus(options);
   };
   await emitEvent('translate-request', { take: null });
-  assert.equal(document.activeElement, button);
+  assert.ok(document.activeElement === button, 'the focus is not on Translate');
   assert.deepEqual(asks, [{ focusVisible: true }]);
 });
 
@@ -376,7 +376,7 @@ void test('Overlay: nothing is sent about a window until it is linked', async ()
   assert.equal(asked.length, before, 'a question about an unlinked window was sent');
   assert.equal(lastCall('take_shot'), undefined, 'an unlinked window was captured');
   assert.equal(input().disabled, true);
-  assert.equal(chip('Where do I go next?'), undefined);
+  assert.ok(chip('Where do I go next?') === undefined, 'a question is offered');
 
   await click(labelled('Link third.exe'));
   assert.deepEqual(lastCall('link_game'), { hwnd: 21, pid: 22 });
@@ -438,7 +438,7 @@ void test('Overlay: hints first goes with each question and offers its follow-up
   plain.send({ kind: 'chunk', text: 'Use fire.' });
   plain.finish();
   await settle();
-  assert.equal(chip('Another hint'), undefined);
+  assert.ok(chip('Another hint') === undefined, 'a hint is offered with hints off');
 
   await click(labelled('Hints first'));
   assert.deepEqual(lastCall('set_hints_first'), { on: true });
@@ -453,7 +453,7 @@ void test('Overlay: hints first goes with each question and offers its follow-up
   await click(chip('Full answer'));
   assert.equal(asked.at(-1)?.question, 'Give me the full answer.');
   await finishAnswer();
-  assert.equal(chip('Another hint'), undefined, 'a hint is offered after the full answer');
+  assert.ok(chip('Another hint') === undefined, 'a hint is offered after the full answer');
 });
 
 void test('Overlay: a question goes to the provider picked in the list', async () => {
@@ -604,7 +604,7 @@ void test('Overlay: a link that fails leaves the window unlinked and can be trie
 
   backend.failing.delete('link_game');
   await click(labelled('Link third.exe'));
-  assert.equal(labelled('Link third.exe'), undefined);
+  assert.ok(labelled('Link third.exe') === undefined, 'the window is not linked');
   assert.equal(input().disabled, false);
 });
 

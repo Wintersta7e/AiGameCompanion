@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import LayoutPicker from './LayoutPicker.svelte';
   import SageOrb from './SageOrb.svelte';
   import {
     PROVIDERS,
@@ -20,7 +21,7 @@
   // Gemini models offered by name; anything else is entered as Custom.
   const MODEL_PRESETS = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 
-  let section = $state<'providers' | 'hotkeys' | 'launcher' | 'about'>('providers');
+  let section = $state<'providers' | 'look' | 'hotkeys' | 'launcher' | 'about'>('providers');
   let settings = $state<LauncherSettings>({
     scan_on_startup: true,
     minimize_to_tray: true,
@@ -58,6 +59,7 @@
 
   const NAV: { key: typeof section; label: string }[] = [
     { key: 'providers', label: 'Providers' },
+    { key: 'look', label: 'Look' },
     { key: 'hotkeys', label: 'Hotkeys' },
     { key: 'launcher', label: 'Launcher' },
     { key: 'about', label: 'About' },
@@ -593,6 +595,12 @@
                 </button>
               {/each}
             </div>
+          {:else if section === 'look'}
+            <h2 class="font-display text-[19px] font-semibold text-t-hi mb-1">Look</h2>
+            <p class="text-[14px] text-t-mid mb-5">
+              Choose how the launcher is laid out. It changes right away.
+            </p>
+            <LayoutPicker />
           {:else if section === 'hotkeys'}
             <h2 class="font-display text-[19px] font-semibold text-t-hi mb-1">Global hotkeys</h2>
             <p class="text-[14px] text-t-mid mb-5">

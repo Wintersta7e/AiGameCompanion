@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { countUp } from './motion.ts';
+import { countUp, decode } from './motion.ts';
 
 /** Stands in for the page: motion on or off, and frames the test runs by hand. */
 function page(t: TestContext, reduced: boolean) {
@@ -37,6 +37,9 @@ function page(t: TestContext, reduced: boolean) {
   };
 }
 const element = () => ({ textContent: '' }) as HTMLElement;
+const ACUTE = '\u{301}';
+/** One letter on the page, two code points in the string. */
+const ACCENTED = `e${ACUTE}`;
 const text = (n: number) => `${n}m`;
 
 void test('countUp: counts to the number, and the next one goes on from what is shown', (t) => {
@@ -68,5 +71,30 @@ void test('countUp: with reduced motion the number shows at once', (t) => {
   const node = element();
   countUp(2592, text)(node);
   assert.equal(node.textContent, '2592m');
+  assert.equal(frames.size, 0);
+});
+
+void test('decode: letters resolve left to right, spaces stay, and a composed one is never halved', (t) => {
+  const { at, frames } = page(t, false);
+  t.mock.method(Math, 'random', () => 0);
+  const node = element();
+  const stop = decode(`No${ACCENTED} X`)(node);
+  assert.equal(node.textContent, 'aaa a');
+  at(310);
+  assert.equal(node.textContent, `No${ACCENTED} a`);
+  at(620);
+  assert.equal(node.textContent, `No${ACCENTED} X`);
+  assert.equal(frames.size, 0, 'a resolved title still runs');
+
+  stop();
+  decode('Other')(node)();
+  assert.equal(frames.size, 0, 'a replaced title still runs');
+});
+
+void test('decode: with reduced motion the title shows at once', (t) => {
+  const { frames } = page(t, true);
+  const node = element();
+  decode('Lanternfall Vale')(node);
+  assert.equal(node.textContent, 'Lanternfall Vale');
   assert.equal(frames.size, 0);
 });

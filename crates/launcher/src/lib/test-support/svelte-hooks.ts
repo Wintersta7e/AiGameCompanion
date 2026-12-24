@@ -19,12 +19,15 @@ export const resolve: ResolveHook = async (specifier, context, nextResolve) => {
 };
 
 export const load: LoadHook = async (url, context, nextLoad) => {
-  if (!url.startsWith('file:') || !(url.endsWith('.svelte') || url.endsWith('.svelte.ts'))) {
+  // Without its query: a test adds one to load a store afresh, as a restart does.
+  const { pathname } = new URL(url);
+  const component = pathname.endsWith('.svelte');
+  if (!url.startsWith('file:') || !(component || pathname.endsWith('.svelte.ts'))) {
     return nextLoad(url, context);
   }
   const filename = fileURLToPath(url);
   const source = await readFile(filename, 'utf8');
-  const { js } = url.endsWith('.svelte')
+  const { js } = component
     ? compile(source, { filename, dev: false, generate: 'client', css: 'external', runes: true })
     : compileModule(stripTypeScriptTypes(source), { filename, dev: false, generate: 'client' });
   return { format: 'module', source: js.code, shortCircuit: true };

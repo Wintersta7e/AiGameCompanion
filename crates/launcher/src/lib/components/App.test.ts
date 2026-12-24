@@ -91,7 +91,7 @@ void test('App: a healthy library is scanned at start only when the setting asks
   const scanned = await start();
   assert.deepEqual(scanned.library, ['scan_games']);
   assert.match(scanned.app.target.textContent, /Found Game/u);
-  assert.equal(scanned.app.target.querySelector('[role="alert"]'), null);
+  assert.ok(scanned.app.target.querySelector('[role="alert"]') === null, 'a warning shows');
   await scanned.app.unmount();
 
   backend.scanOnStartup = false;
@@ -127,7 +127,7 @@ void test('App banners: an unreadable library and a repaired one are both told, 
     ?.querySelector('button')
     ?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event);
   await settle();
-  assert.equal(notice(), undefined);
+  assert.ok(notice() === undefined, 'the notice is still there');
   assert.ok(app.target.querySelector('[role="alert"]'), 'the unreadable library went with it');
   await app.unmount();
 });

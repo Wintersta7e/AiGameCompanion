@@ -5,6 +5,8 @@
   import { listen } from '@tauri-apps/api/event';
   import TopBar from './lib/components/TopBar.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
+  import LayoutCinematic from './lib/components/LayoutCinematic.svelte';
+  import LayoutCockpit from './lib/components/LayoutCockpit.svelte';
   import LayoutRefined from './lib/components/LayoutRefined.svelte';
   import Background from './lib/components/Background.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
@@ -13,6 +15,7 @@
   import { setAccentFromGame } from './lib/stores/accent.svelte';
   import { scanGames, getGames, getSelectedGame, loadGames } from './lib/stores/games.svelte';
   import { followProviderChanges, loadProvider } from './lib/stores/companion.svelte';
+  import { getLayout } from './lib/stores/layout.svelte';
   import type { LauncherSettings } from './lib/settings';
 
   // The overlay companion loads the same SPA in a second window; branch on label.
@@ -79,6 +82,14 @@
     if (!isOverlay) setAccentFromGame(getSelectedGame());
   });
 
+  const LAYOUT_PAGES = {
+    refined: LayoutRefined,
+    cinematic: LayoutCinematic,
+    cockpit: LayoutCockpit,
+  };
+  let layout = $derived(getLayout());
+  let Page = $derived(LAYOUT_PAGES[layout]);
+
   let games = $derived(getGames());
   let settingsOpen = $state(false);
 </script>
@@ -97,9 +108,24 @@
       onDismiss={() => (stateNotice = null)}
     />
     <main class="flex flex-1 min-h-0 overflow-hidden">
-      <LayoutRefined onOpenSettings={() => (settingsOpen = true)} />
+      {#key layout}
+        <div class="page flex flex-1 min-w-0 min-h-0">
+          <Page onOpenSettings={() => (settingsOpen = true)} />
+        </div>
+      {/key}
     </main>
     <StatusBar gameCount={games.length} />
     <SettingsModal bind:open={settingsOpen} />
   </div>
 {/if}
+
+<style>
+  .page {
+    animation: appear 0.5s var(--ease-land);
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+</style>

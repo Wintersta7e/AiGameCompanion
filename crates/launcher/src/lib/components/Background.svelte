@@ -7,6 +7,7 @@
   import { prefersReducedMotion } from 'svelte/motion';
   import { fade } from 'svelte/transition';
   import { getGameStatus, getSelectedGame } from '../stores/games.svelte';
+  import { getLayout } from '../stores/layout.svelte';
   import { wideArt } from '../utils/art';
 
   let game = $derived(getSelectedGame());
@@ -53,7 +54,7 @@
       </div>
     {/key}
   </div>
-  <div class="scrim"></div>
+  <div class="scrim {getLayout()}"></div>
   <div class="embers ambient">
     {#each EMBERS as e (e.left)}
       <i
@@ -116,6 +117,8 @@
   .scrim {
     position: absolute;
     inset: 0;
+  }
+  .scrim.refined {
     background:
       linear-gradient(
         90deg,
@@ -130,6 +133,33 @@
         color-mix(in oklab, var(--color-ink-0) 78%, transparent) 48px,
         transparent 150px
       );
+  }
+  .scrim.cinematic {
+    background:
+      linear-gradient(
+        0deg,
+        var(--color-ink-0) 12%,
+        color-mix(in oklab, var(--color-ink-0) 82%, transparent) 42%,
+        transparent 82%
+      ),
+      linear-gradient(
+        90deg,
+        color-mix(in oklab, var(--color-ink-0) 76%, transparent),
+        color-mix(in oklab, var(--color-ink-0) 52%, transparent) 66%,
+        transparent
+      ),
+      linear-gradient(
+        180deg,
+        color-mix(in oklab, var(--color-ink-0) 78%, transparent) 48px,
+        transparent 150px
+      );
+  }
+  .scrim.cockpit {
+    background: radial-gradient(
+      60% 75% at 50% 42%,
+      color-mix(in oklab, var(--color-ink-0) 81%, transparent),
+      color-mix(in oklab, var(--color-ink-0) 90%, transparent)
+    );
   }
   .embers i {
     position: absolute;

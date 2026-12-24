@@ -1922,10 +1922,12 @@ declare_table() {
 	row name='test identity self-test' tags=frontend category=both target=any tools=node,git \
 		count='^test identity self-test: ' zero='cases ([0-9]+)' cmd='node crates/launcher/scripts/test-ids.selftest.ts'
 	# The run writes its coverage beside the TAP output; the old file goes first, so
-	# a run that wrote none cannot be judged by an earlier one.
+	# a run that wrote none cannot be judged by an earlier one. A failed comparison
+	# of two page elements prints the whole page, tens of GB outside Node's heap: the
+	# limit (KB) ends that process with an error instead.
 	row name='frontend unit tests + test identity + coverage floor' tags=frontend category=both target=any tools=node,npm dir=. \
 		count='^# tests [0-9]+$|^test identity: |^test coverage: ' zero='ids ([0-9]+)' \
-		cmd='node --version && rm -f crates/launcher/node_modules/.test-coverage.lcov && npm --prefix crates/launcher test | node crates/launcher/scripts/test-ids.ts tap scripts/test-baselines/frontend.list crates/launcher/node_modules/.test-coverage.lcov'
+		cmd='node --version && rm -f crates/launcher/node_modules/.test-coverage.lcov && (ulimit -d 4000000 && npm --prefix crates/launcher test) | node crates/launcher/scripts/test-ids.ts tap scripts/test-baselines/frontend.list crates/launcher/node_modules/.test-coverage.lcov'
 	row name='npm audit self-test' tags=frontend category=both target=any tools=node \
 		count='^npm audit self-test: ' zero='cases ([0-9]+)' cmd='node crates/launcher/scripts/npm-audit.selftest.ts'
 	# npm audit exits 1 on any finding, ignored or not; the checker owns the verdict.

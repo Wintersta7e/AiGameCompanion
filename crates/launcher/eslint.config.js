@@ -19,6 +19,21 @@ const regexpAsErrors = {
   ),
 };
 
+// A failed comparison prints both values, and behind a page element that is the
+// whole page: one failing test took 41 GB outside Node's heap. Only syntax is
+// seen here: an element from a helper or a variable passes this rule.
+const pageElement =
+  ':matches(' +
+  'CallExpression[callee.property.name=/^(?:querySelector(?:All)?|closest|getElement(?:ById|sBy.+))$/], ' +
+  'MemberExpression[property.name=/^(?:activeElement|target|currentTarget|parentElement|(?:first|last)ElementChild|(?:next|previous)ElementSibling)$/])';
+// What hands an element on as it is, up to three deep: `[...x.querySelectorAll('a')]`.
+const handsOn =
+  ":matches(ArrayExpression, ObjectExpression, Property, SpreadElement, ChainExpression, TSAsExpression, LogicalExpression[operator='??']) > ";
+const comparedElements = [0, 1, 2, 3].map((depth) => ({
+  selector: `CallExpression[callee.property.name=/equal$/iu] > ${handsOn.repeat(depth)}${pageElement}`,
+  message: 'Compare a name, a text or `element === null`: a failure prints the whole page.',
+}));
+
 export default defineConfig([
   // Build output, deps and the Rust backend.
   globalIgnores(['dist/', 'node_modules/', 'src-tauri/']),
@@ -201,5 +216,9 @@ export default defineConfig([
       globals: { ...globals.node },
       parserOptions: { projectService: false, project: './tsconfig.node.json' },
     },
+  },
+  {
+    files: ['src/**/*.test.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...comparedElements] },
   },
 ]);
