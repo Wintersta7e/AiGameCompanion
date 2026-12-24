@@ -28,7 +28,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 // The strings of deny.toml's [licenses] allow array, or null when the table
 // or the array is missing.
-const denyAllowed = (toml: string): string[] | null => {
+export const denyAllowed = (toml: string): string[] | null => {
   const table = tomlTable(toml, '[licenses]');
   const array = table === undefined ? undefined : /^allow\s*=\s*\[([\s\S]*?)\]/mu.exec(table)?.[1];
   return array === undefined
@@ -41,7 +41,7 @@ const denyAllowed = (toml: string): string[] | null => {
 
 // The items of the config's top-level block list under `key`, or null when
 // the key is missing.
-const configList = (yaml: string, key: string): string[] | null => {
+export const configList = (yaml: string, key: string): string[] | null => {
   const lines = yaml.split('\n');
   const start = lines.findIndex((line) => line.trimEnd() === `${key}:`);
   if (start === -1) return null;

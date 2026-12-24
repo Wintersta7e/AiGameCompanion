@@ -21,6 +21,8 @@
     "scripts/scorecard-summary.ts!",
     "scripts/test-ids.selftest.ts!",
     "scripts/test-ids.ts!",
+    "scripts/third-party-notices.selftest.ts!",
+    "scripts/third-party-notices.ts!",
     "scripts/wiring-check.selftest.ts!",
     "scripts/wiring-check.ts!"
   ],

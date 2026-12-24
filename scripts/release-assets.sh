@@ -7,15 +7,17 @@
 #   scripts/release-assets.sh version
 #
 # The first form writes four files into <out-dir>, which must not exist: the
-# zip of launcher.exe, config.example.toml and the licence text of each font in
-# the exe (flat), a CycloneDX SBOM of the launcher's Rust dependencies for the
-# Windows target the exe is built for (the host target would list Linux-only
-# crates the exe does not contain), a CycloneDX SBOM of its npm runtime
-# dependencies, and SHA256SUMS over the three. On any failure the directory is
-# removed, so it is either absent or complete. check verifies SHA256SUMS,
-# compares the zip's members with release/ and the font packages, reads both
-# SBOMs and runs scripts/binary-audit.sh on the zip and the SBOMs. version
-# prints the launcher crate's version.
+# zip of launcher.exe, config.example.toml, the program's licence, the notices
+# of every part in the exe and the licence text of each font (flat), a CycloneDX
+# SBOM of the launcher's Rust dependencies for the Windows target the exe is
+# built for (the host target would list Linux-only crates the exe does not
+# contain), a CycloneDX SBOM of its npm runtime dependencies, and SHA256SUMS
+# over the three. On any failure the directory is removed, so it is either
+# absent or complete. check verifies SHA256SUMS,
+# compares the zip's members with release/, LICENSE and the font packages,
+# compares the notices with this tree and both SBOMs, reads the SBOMs and runs
+# scripts/binary-audit.sh on the zip and the SBOMs. version prints the launcher
+# crate's version.
 set -euo pipefail
 # A glob matches dotfiles too and expands to nothing when nothing matches.
 shopt -s nullglob dotglob
@@ -27,6 +29,9 @@ CARGO_SBOM=crates/launcher/src-tauri/launcher.cdx.json
 # The fonts the exe holds. Their licence asks that its text travels with them.
 FONT_PACKAGES=crates/launcher/node_modules/@fontsource-variable
 FONTS=(hanken-grotesk jetbrains-mono saira)
+# Makes and checks the notices of every part in the exe.
+NOTICES_TOOL=crates/launcher/scripts/third-party-notices.ts
+NOTICES=THIRD-PARTY-NOTICES.txt
 SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
 
 OUT_DIR=''
@@ -94,6 +99,8 @@ make_assets() {
 	for font in "${FONTS[@]}"; do
 		cp -- "${FONT_PACKAGES}/${font}/LICENSE" "${LICENCES}/LICENSE-${font}.txt"
 	done
+	cp -- LICENSE "${LICENCES}/LICENSE.txt"
+	node "${NOTICES_TOOL}" make . "${LICENCES}/${NOTICES}" || fail 'the third-party notices cannot be made'
 	zip -q -j -X "${out}/${ZIP}" release/launcher.exe release/config.example.toml "${LICENCES}"/*
 	cargo cyclonedx --format json --target "${TARGET}" --manifest-path "${MANIFEST}"
 	# The launcher's own entry names its source directory by absolute path:
@@ -147,7 +154,7 @@ check_assets() {
 	if [[ -f "${out}/${ZIP}" ]]; then
 		members=$(unzip -Z1 "${out}/${ZIP}" | LC_ALL=C sort | paste -sd ' ') || members=''
 		texts=("${FONTS[@]/#/LICENSE-}")
-		expected=$(printf '%s\n' launcher.exe config.example.toml "${texts[@]/%/.txt}" | LC_ALL=C sort | paste -sd ' ')
+		expected=$(printf '%s\n' launcher.exe config.example.toml LICENSE.txt "${NOTICES}" "${texts[@]/%/.txt}" | LC_ALL=C sort | paste -sd ' ')
 		[[ "${members}" == "${expected}" ]] || check_fail "the zip holds '${members}', not '${expected}'"
 		UNPACKED=$(mktemp -d)
 		trap remove_unpacked EXIT
@@ -159,6 +166,11 @@ check_assets() {
 			cmp -s -- "${UNPACKED}/LICENSE-${font}.txt" "${FONT_PACKAGES}/${font}/LICENSE" ||
 				check_fail "the zip's LICENSE-${font}.txt differs from the ${font} package's"
 		done
+		cmp -s -- "${UNPACKED}/LICENSE.txt" LICENSE || check_fail "the zip's LICENSE.txt differs from LICENSE"
+		if [[ -f "${UNPACKED}/${NOTICES}" && -f "${out}/${RUST_SBOM}" && -f "${out}/${NPM_SBOM}" ]]; then
+			node "${NOTICES_TOOL}" check . "${UNPACKED}/${NOTICES}" "${out}/${RUST_SBOM}" "${out}/${NPM_SBOM}" ||
+				check_fail "the zip's ${NOTICES} does not cover the program"
+		fi
 	fi
 
 	if [[ -f "${out}/${RUST_SBOM}" ]]; then

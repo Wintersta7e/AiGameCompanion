@@ -146,8 +146,9 @@ jobs:
     # release checklist runs the same script on the zip that is published. A C
     # dependency once put 83 home-directory paths into a release binary;
     # source-level scanners cannot see that. It then makes the release assets
-    # from that build with scripts/release-assets.sh (the zip, an SBOM of the
-    # Rust and of the npm dependencies, SHA256SUMS) and checks them.
+    # from that build with scripts/release-assets.sh (the zip with the licence
+    # notices, an SBOM of the Rust and of the npm dependencies, SHA256SUMS) and
+    # checks them.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

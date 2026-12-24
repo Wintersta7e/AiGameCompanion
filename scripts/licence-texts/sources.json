@@ -1,0 +1,53 @@
+{
+  "crates": [
+    {
+      "crates": ["alloc-stdlib 0.3.0"],
+      "file": "alloc-no-stdlib.txt",
+      "from": "https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE",
+      "why": "the licence file of the repository, at the commit the crate was published from"
+    },
+    {
+      "crates": ["defmt-parser 1.0.0"],
+      "file": "defmt.txt",
+      "from": "https://raw.githubusercontent.com/knurling-rs/defmt/4a8cdb44891ed57b8ff5a023b6bec7137c48708f/LICENSE-MIT",
+      "why": "the licence file of the repository, at the commit the crate was published from"
+    },
+    {
+      "crates": ["selectors 0.41.0"],
+      "file": "mpl-2.0.txt",
+      "from": "https://www.mozilla.org/media/MPL/2.0/index.txt",
+      "why": "the repository has no licence file either; every source file of the crate points to this text"
+    },
+    {
+      "crates": ["siphasher 1.0.3"],
+      "file": "apache-2.0.txt",
+      "from": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+      "why": "the crate's COPYING, which holds its copyright lines and stays in the notices, only points to this text; the repository has no more"
+    },
+    {
+      "crates": ["webview2-com 0.39.1", "webview2-com-sys 0.39.1"],
+      "file": "webview2-rs.txt",
+      "from": "https://raw.githubusercontent.com/wravery/webview2-rs/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+      "why": "the licence file of the repository, at the commit the crates were published from"
+    },
+    {
+      "crates": ["webview2-com-macros 0.8.1"],
+      "file": "webview2-rs.txt",
+      "from": "https://raw.githubusercontent.com/wravery/webview2-rs/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE",
+      "why": "the licence file of the repository, at the commit the crate was published from"
+    }
+  ],
+  "libraries": [
+    {
+      "name": "Microsoft.Web.WebView2 (static loader)",
+      "version": "1.0.3800.47",
+      "licence": "BSD-3-Clause",
+      "files": ["webview2-loader.txt", "webview2-loader-notice.txt"],
+      "from": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47",
+      "why": "LICENSE.txt and NOTICE.txt of the package whose build/native/x64/WebView2LoaderStatic.lib is the crate's file byte for byte",
+      "crate": "webview2-com-sys 0.39.1",
+      "library": "x64/WebView2LoaderStatic.lib",
+      "sha256": "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8"
+    }
+  ]
+}
