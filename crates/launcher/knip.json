@@ -1,5 +1,9 @@
 {
   "entry": [
+    "scripts/app-smoke-checks.ts!",
+    "scripts/app-smoke-windows.ts!",
+    "scripts/app-smoke.selftest.ts!",
+    "scripts/app-smoke.ts!",
     "scripts/cache-prune.selftest.ts!",
     "scripts/cache-prune.ts!",
     "scripts/commit-check.selftest.ts!",

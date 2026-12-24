@@ -1919,6 +1919,9 @@ declare_table() {
 		tools=node,npm:knip dir=crates/launcher count='^knip: [0-9]+ project files resolved$' \
 		zero='^knip: ([0-9]+) project files resolved$' \
 		cmd='source ../../scripts/ci-check.sh && node node_modules/knip/bin/knip.js --include dependencies,unlisted,unresolved --debug --no-progress | knip_project_files'
+	row name='app smoke self-test' tags=frontend category=both target=any tools=node \
+		count='^app smoke self-test: ' zero='cases ([0-9]+)' \
+		cmd='node crates/launcher/scripts/app-smoke.selftest.ts'
 	row name='test identity self-test' tags=frontend category=both target=any tools=node,git \
 		count='^test identity self-test: ' zero='cases ([0-9]+)' cmd='node crates/launcher/scripts/test-ids.selftest.ts'
 	# The run writes its coverage beside the TAP output; the old file goes first, so
