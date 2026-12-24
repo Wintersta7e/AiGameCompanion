@@ -9,6 +9,7 @@ import {
   window,
   type CommandHandler,
 } from '../test-support/mount.ts';
+import { hashHue, rememberAccent } from '../utils/accent.ts';
 
 // The overlay draws each held screenshot on a canvas; happy-dom has neither.
 Object.assign(globalThis, {
@@ -34,6 +35,7 @@ const backend: {
   clearRefusal: string | null;
   failing: Set<string>;
   chatView: Record<string, unknown>;
+  claude: boolean;
 } = {
   // Why the next `clear_chat` is refused; null to clear the chat.
   clearRefusal: null,
@@ -41,6 +43,8 @@ const backend: {
   failing: new Set(),
   // What `load_chat` returns: the chat on screen, as the backend shows it.
   chatView: { displayGeneration: 1, exchanges: [], save: { state: 'on' }, notice: null },
+  // Whether the Claude CLI is found.
+  claude: true,
 };
 // Each translation request's shot and its reply, held until the test answers.
 const translations: {
@@ -55,7 +59,7 @@ const answer: CommandHandler = (cmd, args) => {
     case 'available_providers':
       return {
         gemini: true,
-        claude: true,
+        claude: backend.claude,
         openai: false,
         gemini_model: 'm',
         claude_model: '',
@@ -602,4 +606,126 @@ void test('Overlay: a link that fails leaves the window unlinked and can be trie
   await click(labelled('Link third.exe'));
   assert.equal(labelled('Link third.exe'), undefined);
   assert.equal(input().disabled, false);
+});
+
+const panel = () => {
+  const found = overlay.target.querySelector<HTMLElement>('.panel');
+  assert.ok(found, 'no panel');
+  return found;
+};
+const isBusy = () =>
+  panel().classList.contains('busy') && panel().querySelector('.orb.busy') !== null;
+const isResting = () =>
+  !panel().classList.contains('busy') && panel().querySelector('.orb.rest') !== null;
+const show = async (status: Record<string, unknown> = {}) => {
+  await emitEvent('overlay-status', { ...shownGame, linked: true, ...status });
+};
+
+void test('Overlay: thinking shows until the first words are there, then the panel rests', async () => {
+  await show();
+  assert.ok(isResting(), 'an idle panel moves');
+
+  const request = await ask('How deep is the well?');
+  assert.ok(isBusy(), 'nothing shows that Sage thinks');
+  assert.match(lastAnswer(), /Thinking/u);
+  request.send({ kind: 'chunk', text: 'Forty' });
+  await settle();
+  assert.ok(isResting(), 'the panel still moves while the answer is read');
+  assert.doesNotMatch(lastAnswer(), /Thinking/u);
+  request.finish();
+  await settle();
+
+  await ask('And the lake?');
+  await click(labelled('Stop'));
+  assert.ok(isResting(), 'the panel moves after Stop');
+
+  const first = translations.length;
+  await hotkeyShot(60, 70);
+  await click(translateButton());
+  assert.ok(isBusy(), 'nothing shows that a translation is under way');
+  translations[first]?.answer('TRANSLATION OF SHOT 70');
+  await settle();
+  assert.ok(isResting(), 'the panel moves after the translation');
+  await click(labelled('Chat'));
+});
+
+const accent = () => document.documentElement.style.getPropertyValue('--accent');
+
+void test('Overlay: a stored color is found by the name the backend cleaned', async () => {
+  const trademark = String.fromCodePoint(0x2122);
+  const zeroWidthSpace = String.fromCodePoint(0x200b);
+  rememberAccent(`Moss${zeroWidthSpace}gate${trademark}:  Keep`, 'oklch(0.74 0.155 29)');
+
+  await show({ name: `Mossgate${trademark}: Keep` });
+  assert.equal(accent(), 'oklch(0.74 0.155 29)');
+
+  // A color sent with the game comes before the stored one.
+  await show({ name: `Mossgate${trademark}: Keep`, accent: 'oklch(0.74 0.155 200)' });
+  assert.equal(accent(), 'oklch(0.74 0.155 200)');
+
+  // A game the launcher never showed has the color of its program.
+  await show({ name: 'Papercrown Kingdoms' });
+  assert.equal(accent(), hashHue(shownGame.exe));
+});
+
+void test('Overlay: a hint chip and the recap send exactly their own text beside a draft', async () => {
+  // Saved long enough ago for a recap to be offered.
+  backend.chatView = { ...backend.chatView, displayGeneration: 40 };
+  await show();
+  await type('my half-typed draft');
+  await click(chip('Where was I?'));
+  assert.equal(asked.at(-1)?.question, 'Where was I?');
+  assert.equal(input().value, 'my half-typed draft', 'the recap cleared the draft');
+  await finishAnswer();
+
+  if (labelled('Hints first')?.getAttribute('aria-pressed') !== 'true') {
+    await click(labelled('Hints first'));
+  }
+  const hinted = await ask('Which door?');
+  hinted.send({ kind: 'chunk', text: 'Look at the floor.' });
+  await finishAnswer();
+  await type('another draft');
+  await click(chip('Another hint'));
+  assert.equal(asked.at(-1)?.question, 'Give me another hint.');
+  assert.equal(input().value, 'another draft', 'the chip cleared the draft');
+  await finishAnswer();
+});
+
+void test('Overlay: the panel slides in on a show, but not for a user who wants no motion', async () => {
+  let slides = 0;
+  Object.assign(panel(), {
+    animate: () => {
+      slides += 1;
+    },
+  });
+  await show();
+  assert.equal(slides, 0, 'the panel moved under reduced motion');
+
+  const { device } = window.happyDOM.settings;
+  device.prefersReducedMotion = 'no-preference';
+  try {
+    await show();
+  } finally {
+    device.prefersReducedMotion = 'reduce';
+  }
+  assert.equal(slides, 1);
+});
+
+void test('Overlay: the footer names a receiver only while Enter can send to one', async () => {
+  const footer = () => overlay.target.querySelector('.footer')?.textContent.trim() ?? '';
+  await show({ linked: false });
+  assert.doesNotMatch(footer(), /Enter sends/u);
+  assert.match(footer(), /nothing saved/u, 'the save status went with it');
+
+  await show();
+  assert.match(footer(), /^Enter sends to \S/u);
+
+  // The provider picked above is gone: its name may be cut, so it is on hover too.
+  backend.claude = false;
+  await show();
+  backend.claude = true;
+  assert.doesNotMatch(footer(), /Enter sends/u);
+  const name = overlay.target.querySelector<HTMLElement>('.prov-name');
+  assert.match(name?.textContent ?? '', /^Claude \S+ not available$/u);
+  assert.equal(name?.title, name?.textContent);
 });

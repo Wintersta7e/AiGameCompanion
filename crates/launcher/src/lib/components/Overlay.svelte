@@ -3,7 +3,7 @@
   import { on as onEvent } from 'svelte/events';
   import { invoke, Channel } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { hashHue } from '../utils/accent';
+  import { hashHue, recallAccent } from '../utils/accent';
   import {
     chatNoticeText,
     chatViewAction,
@@ -23,6 +23,7 @@
   import { PROVIDERS, modelName, type ModelNames, type Provider } from '../stores/companion.svelte';
   import type { LauncherSettings } from '../settings';
   import Markdown from './Markdown.svelte';
+  import SageOrb from './SageOrb.svelte';
   import {
     NO_SHOT,
     afterSend,
@@ -184,11 +185,25 @@
 
   const available = $derived(PROVIDER_ORDER.filter((p) => availability[p]));
   const meta = $derived(PROVIDERS[provider]);
+  const providerText = $derived(
+    availability[provider] ? meta.label : `${meta.label} — not available`,
+  );
   // The model each provider answers with, as the backend reports it.
   const modelLabel = (p: Provider) => modelName(availability, p);
   const accent = $derived(
-    game ? (game.accent ?? hashHue(game.exe || game.title || 'sage')) : '#e0a23c',
+    game
+      ? (game.accent ?? recallAccent(game.name) ?? hashHue(game.exe || game.title || 'sage'))
+      : '#e0a23c',
   );
+  // On the root, as the surfaces and text colors of app.css are mixed there.
+  $effect(() => {
+    document.documentElement.style.setProperty('--accent', accent);
+  });
+  // Until the first words of an answer, or the translation, are there.
+  const thinking = $derived.by(() => {
+    const last = messages.at(-1);
+    return translateBusy || (asking && last?.streaming === true && last.content === '');
+  });
   // Nothing about a window is sent until it is linked; the backend enforces the
   // same gate, this only keeps the controls honest.
   const canSend = $derived(Boolean(game?.linked) && availability[provider] && chatReady);
@@ -759,6 +774,21 @@
     void send();
   }
 
+  let panelEl = $state<HTMLDivElement | null>(null);
+
+  // The panel slides in on every show. It starts half visible: the window is
+  // already on screen when the backend says so.
+  function arrive() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    panelEl?.animate(
+      [
+        { opacity: 0.3, transform: 'translateX(28px) scale(0.985)' },
+        { opacity: 1, transform: 'none' },
+      ],
+      { duration: 380, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+    );
+  }
+
   async function hideOverlay() {
     // Go through the backend: it hands focus back to the game, which a bare
     // window.hide() skips.
@@ -907,6 +937,7 @@
         translateText = '';
         translateError = '';
         game = event.payload;
+        arrive();
         void reloadChat();
         // The overlay just became visible: CLI detection has had time to finish.
         if (savedProviderLoaded) void refreshProviders();
@@ -952,16 +983,15 @@
 
 <svelte:window onpointerdown={onWindowPointerDown} />
 
-<div style="--accent: {accent};" class="overlay-root">
-  <div class="panel">
-    <!-- titlebar -->
+<div class="overlay-root">
+  <div bind:this={panelEl} class="panel" class:busy={thinking}>
+    <!-- title bar -->
     <div class="titlebar" data-tauri-drag-region>
-      <span class="logo"></span>
-      <span class="wordmark">SAGE</span>
-      <span class="drag-chip">drag</span>
+      <SageOrb mood={thinking ? 'busy' : 'rest'} size={32} />
+      <span class="wordmark" data-tauri-drag-region>Sage</span>
       <div class="title-actions">
         <button
-          class="icon-btn"
+          class="icon-btn renew"
           aria-label="New chat"
           onclick={newChat}
           title="New chat — deletes this game's saved chat"
@@ -969,19 +999,19 @@
         >
           <svg
             fill="none"
-            height="15"
+            height="18"
             stroke="currentColor"
             stroke-linecap="round"
             stroke-linejoin="round"
             stroke-width="1.7"
             viewBox="0 0 24 24"
-            width="15"
+            width="18"
           >
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
           </svg>
         </button>
         <button
-          class="icon-btn"
+          class="icon-btn hide"
           aria-label="Hide"
           onclick={hideOverlay}
           title="Hide (Ctrl+Shift+G)"
@@ -989,13 +1019,13 @@
         >
           <svg
             fill="none"
-            height="15"
+            height="18"
             stroke="currentColor"
             stroke-linecap="round"
             stroke-linejoin="round"
             stroke-width="1.9"
             viewBox="0 0 24 24"
-            width="15"
+            width="18"
           >
             <path d="M6 9l6 6 6-6" />
           </svg>
@@ -1003,33 +1033,37 @@
       </div>
     </div>
 
-    <!-- detected game -->
+    <!-- the game: always in view, as it decides what is sent -->
     <div class="gamebar">
-      <span class="game-tile" class:muted={!game}></span>
+      <span class="game-tile" class:muted={!game} aria-hidden="true">
+        {String.fromCodePoint((game ? game.name || exeFile : '').codePointAt(0) ?? 0x20)}
+      </span>
       <div class="game-meta">
         {#if game?.exe}
-          <span class="game-title">{game.name || game.exe}</span>
+          <span class="game-title" title={game.name || game.exe}>{game.name || game.exe}</span>
           <span class="game-exe" title={game.exe}>{game.exe}</span>
         {:else if game}
           <span class="game-title dim">This window cannot be identified</span>
-          <span class="game-exe">nothing about it is sent</span>
+          <span class="game-exe">Nothing about it is sent</span>
         {:else}
           <span class="game-title dim">No game detected</span>
-          <span class="game-exe">bring a game to the foreground</span>
+          <span class="game-exe">Bring a game to the foreground</span>
         {/if}
       </div>
       {#if game?.linked}
-        <span class="linked-pill"><span class="d"></span>linked</span>
-      {:else if game?.exe}
-        <button class="link-btn" onclick={linkGame} title={game.exe} type="button">
-          Link {exeFile} for this session
-        </button>
+        <span class="linked">Linked</span>
       {/if}
     </div>
+    {#if game?.exe && !game.linked}
+      <button class="link-btn" onclick={linkGame} title={game.exe} type="button">
+        Link {exeFile} for this session
+      </button>
+    {/if}
 
     <!-- tabs + provider -->
     <div class="tabrow">
       <div class="tabs">
+        <span class="tab-thumb" class:right={tab === 'translate'}></span>
         <button
           class="tab"
           class:active={tab === 'chat'}
@@ -1082,8 +1116,23 @@
         >
           <span style="background: {meta.dot}; box-shadow: 0 0 6px {meta.dot};" class="prov-dot"
           ></span>
-          {availability[provider] ? meta.label : `${meta.label} — not available`}
-          <span class="caret">{dropdownOpen ? '▴' : '▾'}</span>
+          <span class="prov-name" title={providerText}>{providerText}</span>
+          {#if available.length > 0}
+            <svg
+              class="caret"
+              class:up={dropdownOpen}
+              fill="none"
+              height="14"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2.2"
+              viewBox="0 0 24 24"
+              width="14"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          {/if}
         </button>
 
         {#if dropdownOpen && available.length > 0}
@@ -1123,7 +1172,7 @@
             style="background: {PROVIDERS.gemini.dot}; box-shadow: 0 0 6px {PROVIDERS.gemini.dot};"
             class="prov-dot"
           ></span>
-          Translates with Gemini
+          Uses Gemini
         </span>
       {/if}
     </div>
@@ -1133,11 +1182,10 @@
       <div class="body">
         <div bind:this={msglistEl} class="msglist" use:keepBottom>
           {#if chatNotice}
-            <div style="color: var(--color-err);" class="chat-notice">{chatNotice}</div>
+            <div class="chat-notice" role="alert">{chatNotice}</div>
           {/if}
           {#if available.length === 0}
             <div class="msg sage">
-              <span class="avatar"></span>
               <div class="bubble intro">
                 No AI providers are available. Add a Gemini key in Settings, or install and sign in
                 to the Claude or Codex CLI.
@@ -1145,7 +1193,6 @@
             </div>
           {:else if messages.length === 0}
             <div class="msg sage">
-              <span class="avatar"></span>
               <div class="bubble intro">
                 {#if game?.linked}
                   Linked to {game.name || game.exe}. Ask me anything, or tap a prompt below. Take a
@@ -1177,14 +1224,13 @@
                   {#if m.screenshot}
                     <span class="frame-chip">
                       {#if m.thumb}<canvas class="thumb" use:showBitmap={m.thumb}
-                        ></canvas>{:else}<span class="thumb"></span>{/if}frame · WGC
+                        ></canvas>{:else}<span class="thumb"></span>{/if}Screenshot
                     </span>
                   {/if}
                   <div class="bubble">{m.content}</div>
                 </div>
               {:else}
                 <div class="msg sage">
-                  <span class="avatar"></span>
                   <div class="sage-col">
                     <div class="bubble">
                       <Markdown
@@ -1197,10 +1243,14 @@
                         streaming={m.streaming === true}
                       />
                       {#if m.streaming && !m.content}
-                        <span class="thinking"><i></i><i></i><i></i></span>
+                        <div class="thinking">Thinking…</div>
                       {/if}
                       {#if m.error}
-                        <div class="answer-error" class:spaced={m.content.trim() !== ''}>
+                        <div
+                          class="answer-error"
+                          class:spaced={m.content.trim() !== ''}
+                          role="alert"
+                        >
                           [error] {m.error}
                         </div>
                       {/if}
@@ -1254,13 +1304,18 @@
         <div class="inputbar">
           {#if chatShot.kind === 'fetched' || chatShot.kind === 'shown'}
             <div class="shot-preview">
-              <div aria-label="Screenshot of {shotName} that will be sent" role="img">
+              <div
+                class="shot-frame"
+                class:landed={chatShot.kind !== 'fetched'}
+                aria-label="Screenshot of {shotName} that will be sent"
+                role="img"
+              >
                 <canvas bind:this={chatCanvas} class="shot-canvas" use:showBitmap={chatBitmap}
                 ></canvas>
               </div>
               <div class="shot-actions">
                 <button
-                  class="recapture live"
+                  class="recapture"
                   disabled={!canTakeShot}
                   onclick={() => takeShot('chat')}
                   type="button"
@@ -1268,7 +1323,7 @@
                   Retake
                 </button>
                 <button
-                  class="recapture live"
+                  class="recapture"
                   onclick={() => {
                     removeShot('chat');
                   }}
@@ -1281,10 +1336,12 @@
             </div>
           {:else if chatShot.kind === 'failed'}
             <div class="shot-preview">
-              <div class="shot-error">The screenshot could not be taken: {chatShot.message}</div>
+              <div class="shot-error" role="alert">
+                The screenshot could not be taken: {chatShot.message}
+              </div>
               <div class="shot-actions">
                 <button
-                  class="recapture live"
+                  class="recapture"
                   disabled={!canTakeShot}
                   onclick={() => takeShot('chat')}
                   type="button"
@@ -1294,57 +1351,7 @@
               </div>
             </div>
           {/if}
-          <div class="inputrow">
-            <button
-              class="attach-btn"
-              class:off={chatShot.kind !== 'shown'}
-              aria-label="Take screenshot of {shotName}"
-              disabled={!canTakeShot}
-              onclick={() => takeShot('chat')}
-              title="Take screenshot of {shotName}"
-              type="button"
-            >
-              <svg
-                fill="none"
-                height="18"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="1.7"
-                viewBox="0 0 24 24"
-                width="18"
-              >
-                <rect height="18" rx="2" width="18" x="3" y="3" /><circle
-                  cx="8.5"
-                  cy="8.5"
-                  r="1.5"
-                /><path d="M21 15l-5-5L5 21" />
-              </svg>
-            </button>
-            <button
-              class="attach-btn hints-btn"
-              class:off={!hintsFirst}
-              aria-label="Hints first"
-              aria-pressed={hintsFirst}
-              onclick={toggleHints}
-              title="Hints first"
-              type="button"
-            >
-              <svg
-                fill="none"
-                height="18"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="1.7"
-                viewBox="0 0 24 24"
-                width="18"
-              >
-                <path
-                  d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2V16h5v-.2c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3z"
-                />
-              </svg>
-            </button>
+          <div class="composer">
             <input
               bind:this={inputEl}
               class="text-input"
@@ -1353,29 +1360,94 @@
               placeholder={askPlaceholder}
               bind:value={prompt}
             />
-            {#if asking}
-              <button class="send-btn" aria-label="Stop" onclick={stop} title="Stop" type="button">
-                <svg fill="currentColor" height="13" viewBox="0 0 24 24" width="13">
-                  <rect height="14" rx="2" width="14" x="5" y="5" />
-                </svg>
-              </button>
-            {:else}
+            <div class="inputrow">
               <button
-                class="send-btn"
-                aria-label="Send"
-                disabled={!canSend || !prompt.trim() || sendBlocked(chatShot)}
-                onclick={() => send()}
-                title="Send"
+                class="attach-btn"
+                class:off={chatShot.kind !== 'shown'}
+                aria-label="Take screenshot of {shotName}"
+                disabled={!canTakeShot}
+                onclick={() => takeShot('chat')}
+                title="Take screenshot of {shotName}"
                 type="button"
               >
-                <svg fill="currentColor" height="17" viewBox="0 0 24 24" width="17">
-                  <path d="M3 11l18-8-8 18-2-7-8-3z" />
+                <svg
+                  fill="none"
+                  height="18"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.7"
+                  viewBox="0 0 24 24"
+                  width="18"
+                >
+                  <rect height="18" rx="2" width="18" x="3" y="3" /><circle
+                    cx="8.5"
+                    cy="8.5"
+                    r="1.5"
+                  /><path d="M21 15l-5-5L5 21" />
                 </svg>
               </button>
-            {/if}
+              <button
+                class="attach-btn hints-btn"
+                class:off={!hintsFirst}
+                aria-label="Hints first"
+                aria-pressed={hintsFirst}
+                onclick={toggleHints}
+                title="Hints first"
+                type="button"
+              >
+                <svg
+                  fill="none"
+                  height="18"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.7"
+                  viewBox="0 0 24 24"
+                  width="18"
+                >
+                  <path
+                    d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2V16h5v-.2c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3z"
+                  />
+                </svg>
+                Hints first
+              </button>
+              {#if asking}
+                <button
+                  class="send-btn"
+                  aria-label="Stop"
+                  onclick={stop}
+                  title="Stop"
+                  type="button"
+                >
+                  <svg fill="currentColor" height="13" viewBox="0 0 24 24" width="13">
+                    <rect height="14" rx="2" width="14" x="5" y="5" />
+                  </svg>
+                </button>
+              {:else}
+                <button
+                  class="send-btn"
+                  aria-label="Send"
+                  disabled={!canSend || !prompt.trim() || sendBlocked(chatShot)}
+                  onclick={() => send()}
+                  title="Send"
+                  type="button"
+                >
+                  <svg fill="currentColor" height="17" viewBox="0 0 24 24" width="17">
+                    <path d="M3 11l18-8-8 18-2-7-8-3z" />
+                  </svg>
+                </button>
+              {/if}
+            </div>
           </div>
           <div class="footer">
-            <span>{modelLabel(provider)} · {asking ? 'streaming' : 'Enter to send'}</span>
+            {#if game?.linked && (asking || availability[provider])}
+              <span>
+                {asking
+                  ? `${modelLabel(provider)} is answering`
+                  : `Enter sends to ${modelLabel(provider)}`}
+              </span>
+            {/if}
             {#if saveStatus}<span title={SAVE_STATUS_TOOLTIP}>{saveStatus}</span>{/if}
           </div>
         </div>
@@ -1384,19 +1456,31 @@
       <!-- translate -->
       <div class="body translate">
         <div class="lang-row">
-          <span class="lang-chip">Auto-detect</span>
-          <span class="lang-arrow">→</span>
-          <span class="lang-chip accent">English</span>
+          <span>Auto-detect</span>
+          <svg
+            aria-hidden="true"
+            fill="none"
+            height="10"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.4"
+            viewBox="0 0 14 10"
+            width="14"
+          >
+            <path d="M1 5h12M9.5 1.5 13 5 9.5 8.5" />
+          </svg>
+          <span class="lang-to">English</span>
         </div>
         <div class="translate-result">
           {#if translateBusy}
-            <div class="thinking"><i></i><i></i><i></i></div>
+            <div class="thinking">Translating…</div>
           {:else if translateText || translateError}
             {#if translateText}
               <div class="translate-text">{translateText}</div>
             {/if}
             {#if translateError}
-              <div style="color: var(--color-err);" class="te-title">{translateError}</div>
+              <div class="te-title failed" role="alert">{translateError}</div>
             {/if}
           {:else if !availability.gemini}
             <div class="translate-empty">
@@ -1415,7 +1499,12 @@
         </div>
         {#if translatePreview(translateShot)}
           <div class="shot-preview wide">
-            <div aria-label="Screenshot of {shotName} that will be sent" role="img">
+            <div
+              class="shot-frame"
+              class:landed={translateShot.kind !== 'fetched'}
+              aria-label="Screenshot of {shotName} that will be sent"
+              role="img"
+            >
               <canvas
                 bind:this={translateCanvas}
                 class="shot-canvas"
@@ -1424,7 +1513,7 @@
             </div>
             <div class="shot-actions">
               <button
-                class="recapture live"
+                class="recapture"
                 disabled={!canRetakeTranslate}
                 onclick={() => takeShot('translate')}
                 type="button"
@@ -1432,7 +1521,7 @@
                 Retake
               </button>
               <button
-                class="recapture live"
+                class="recapture"
                 disabled={translateBusy}
                 onclick={() => {
                   removeShot('translate');
@@ -1446,10 +1535,12 @@
           </div>
         {:else if translateShot.kind === 'failed'}
           <div class="shot-preview wide">
-            <div class="shot-error">The screenshot could not be taken: {translateShot.message}</div>
+            <div class="shot-error" role="alert">
+              The screenshot could not be taken: {translateShot.message}
+            </div>
             <div class="shot-actions">
               <button
-                class="recapture live"
+                class="recapture"
                 disabled={!canRetakeTranslate}
                 onclick={() => takeShot('translate')}
                 type="button"
@@ -1462,7 +1553,7 @@
         <div class="translate-actions">
           <button
             bind:this={translateBtn}
-            class="recapture live"
+            class="recapture go"
             disabled={!canTranslate}
             onclick={runTranslate}
             type="button"
@@ -1470,7 +1561,7 @@
             {sendableShot(translateShot) === null ? 'Take screenshot' : 'Translate'}
           </button>
           <button
-            class="recapture live"
+            class="recapture"
             disabled={!translateText}
             onclick={copyTranslation}
             type="button"
@@ -1484,195 +1575,205 @@
 </div>
 
 <style>
+  /* Where the light around a thinking panel stands. */
+  @property --turn {
+    syntax: '<angle>';
+    inherits: false;
+    initial-value: 0deg;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
   .overlay-root {
     width: 100vw;
     height: 100vh;
-    padding: 12px;
-    box-sizing: border-box;
+    padding: 14px;
     display: flex;
     font-family: var(--font-body);
     color: var(--color-t-hi);
     background: transparent;
   }
-  * {
-    box-sizing: border-box;
-  }
+  /* The window is transparent: a backdrop blur would have nothing to blur, so
+     the surface itself is opaque enough to read over a bright scene. */
   .panel {
+    position: relative;
     flex: 1;
+    min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
     border-radius: 16px;
-    overflow: hidden;
-    background: rgba(17, 17, 21, 0.9);
-    backdrop-filter: blur(30px);
-    border: 1px solid color-mix(in oklab, var(--accent) 22%, var(--color-line));
+    background: color-mix(in srgb, var(--color-ink-1) 95%, transparent);
     box-shadow:
-      0 24px 70px -20px rgba(0, 0, 0, 0.7),
-      inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      0 0 0 1px color-mix(in oklab, var(--accent) 30%, transparent),
+      0 4px 14px rgba(0, 0, 0, 0.5);
+  }
+  /* A ring of light, masked down to the panel's edge; it turns only while Sage thinks. */
+  .panel::before {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    padding: 3px;
+    border-radius: 18px;
+    pointer-events: none;
+    background: conic-gradient(
+      from var(--turn),
+      transparent 55%,
+      var(--accent) 82%,
+      color-mix(in oklab, var(--accent) 35%, white) 97%,
+      transparent
+    );
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    opacity: 0;
+    transition: opacity 0.4s ease;
+  }
+  .panel.busy::before {
+    opacity: 1;
+    animation: run-around 1.8s linear infinite;
+  }
+  @keyframes run-around {
+    to {
+      --turn: 360deg;
+    }
   }
 
-  /* titlebar */
+  /* title bar */
   .titlebar {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 13px 14px;
+    gap: 14px;
+    padding: 12px 12px 10px 18px;
     cursor: move;
     user-select: none;
-    border-bottom: 1px solid var(--color-line-2);
-  }
-  .logo {
-    position: relative;
-    width: 22px;
-    height: 22px;
-    flex-shrink: 0;
-  }
-  .logo::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: 50%;
-    background: radial-gradient(
-      circle at 50% 38%,
-      #fff 0%,
-      color-mix(in oklab, var(--accent) 85%, white) 26%,
-      var(--accent) 60%,
-      color-mix(in oklab, var(--accent) 40%, transparent) 82%,
-      transparent 100%
-    );
-    box-shadow: 0 0 16px -2px var(--accent);
-  }
-  .logo::after {
-    content: '';
-    position: absolute;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.9);
-    top: 20%;
-    right: 22%;
   }
   .wordmark {
-    font-family: var(--font-display);
-    font-weight: 700;
-    font-size: 14px;
-    letter-spacing: 0.14em;
-    color: var(--color-t-hi);
-  }
-  .drag-chip {
-    font-family: var(--font-mono);
-    font-size: 9px;
-    letter-spacing: 0.08em;
-    color: var(--color-t-lo);
-    padding: 2px 6px;
-    border: 1px solid var(--color-line);
-    border-radius: 6px;
+    flex: 1;
+    font: 700 19px var(--font-display);
   }
   .title-actions {
-    margin-left: auto;
     display: flex;
-    gap: 6px;
+    gap: 2px;
   }
   .icon-btn {
-    width: 30px;
-    height: 30px;
+    width: 36px;
+    height: 36px;
     display: grid;
     place-items: center;
+    border: 0;
     border-radius: 9px;
-    border: 1px solid var(--color-line);
-    background: rgba(255, 255, 255, 0.02);
+    background: transparent;
     color: var(--color-t-mid);
     cursor: pointer;
+    transition:
+      background 0.2s ease,
+      color 0.2s ease;
   }
   .icon-btn:hover {
     color: var(--color-t-hi);
-    background: rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .icon-btn svg {
+    transition: transform 0.45s var(--ease-land);
+  }
+  .icon-btn.renew:hover svg {
+    transform: rotate(-90deg);
+  }
+  .icon-btn.hide:hover svg {
+    transform: translateY(2px);
   }
 
-  /* detected game */
+  /* the game */
   .gamebar {
     display: flex;
     align-items: center;
-    gap: 11px;
-    padding: 12px 14px;
+    gap: 12px;
+    margin: 0 14px 12px;
+    padding: 9px 12px 9px 9px;
+    border-radius: 13px;
+    background: linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--accent) 24%, var(--color-ink-2)),
+      transparent
+    );
   }
   .game-tile {
-    width: 34px;
-    height: 34px;
-    border-radius: 9px;
     flex-shrink: 0;
-    background: linear-gradient(135deg, color-mix(in oklab, var(--accent) 55%, #17171b), #101013);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    width: 42px;
+    height: 42px;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    font: 700 20px var(--font-display);
+    text-transform: uppercase;
+    background: linear-gradient(
+      150deg,
+      color-mix(in oklab, var(--accent) 85%, black),
+      color-mix(in oklab, var(--accent) 30%, black)
+    );
   }
   .game-tile.muted {
-    background: var(--color-ink-2);
+    background: var(--color-ink-3);
   }
   .game-meta {
+    flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
   }
-  .game-title {
-    font-weight: 600;
-    font-size: 13.5px;
-    color: var(--color-t-hi);
+  .game-title,
+  .game-exe {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .game-title {
+    font: 700 17px / 1.25 var(--font-display);
   }
   .game-title.dim {
     color: var(--color-t-mid);
   }
   .game-exe {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    color: var(--color-t-lo);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: 12.5px;
+    color: var(--color-t-mid);
   }
-  .linked-pill {
-    margin-left: auto;
+  .linked {
     flex-shrink: 0;
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--accent);
-    background: color-mix(in oklab, var(--accent) 14%, transparent);
-    border: 1px solid color-mix(in oklab, var(--accent) 30%, transparent);
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--color-ok);
   }
-  .linked-pill .d {
-    width: 6px;
-    height: 6px;
+  .linked::before {
+    content: '';
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 6px var(--accent);
+    background: currentColor;
   }
   .link-btn {
-    margin-left: auto;
     flex-shrink: 0;
-    max-width: 55%;
-    padding: 5px 10px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 500;
+    height: 44px;
+    margin: 0 14px 12px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 12px;
+    font-size: 14.5px;
+    font-weight: 700;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    color: var(--color-t-hi);
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid var(--color-line);
+    color: var(--color-on-accent);
+    background: var(--accent);
     cursor: pointer;
+    transition: background 0.2s ease;
   }
   .link-btn:hover {
-    border-color: color-mix(in oklab, var(--accent) 40%, transparent);
-    background: color-mix(in oklab, var(--accent) 12%, transparent);
+    background: color-mix(in oklab, var(--accent) 88%, white);
   }
 
   /* tabs + provider */
@@ -1680,71 +1781,103 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 4px 14px 14px;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 14px 12px;
   }
   .tabs {
-    display: flex;
-    gap: 3px;
+    position: relative;
+    flex-shrink: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     padding: 3px;
-    border-radius: 11px;
-    background: var(--color-ink-2);
-    border: 1px solid var(--color-line-2);
+    border-radius: 12px;
+    background: var(--color-ink-0);
+  }
+  .tab-thumb {
+    position: absolute;
+    inset: 3px 50% 3px 3px;
+    border-radius: 9px;
+    background: color-mix(in oklab, var(--accent) 26%, var(--color-ink-2));
+    transition: transform 0.4s var(--ease-land);
+  }
+  .tab-thumb.right {
+    transform: translateX(100%);
   }
   .tab {
+    position: relative;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 7px;
-    padding: 7px 13px;
-    border-radius: 8px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--color-t-mid);
-    cursor: pointer;
+    height: 34px;
+    padding: 0 10px;
     border: 0;
+    border-radius: 9px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-t-mid);
     background: transparent;
+    cursor: pointer;
+    transition: color 0.2s ease;
   }
+  .tab:hover,
   .tab.active {
-    color: var(--accent);
-    background: color-mix(in oklab, var(--accent) 14%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 26%, transparent);
+    color: var(--color-t-hi);
   }
-  .provider-pill {
-    margin-left: auto;
+  .provider-pill,
+  .provider-note {
+    min-width: 0;
+    min-height: 40px;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 12px;
     border-radius: 10px;
-    background: var(--color-ink-2);
-    border: 1px solid var(--color-line);
+    line-height: 1.2;
+    text-align: left;
+  }
+  .provider-pill {
+    padding: 0 6px 0 8px;
+    border: 0;
+    font-size: 14px;
+    font-weight: 600;
     color: var(--color-t-hi);
-    font-size: 12.5px;
-    font-weight: 500;
+    background: transparent;
     cursor: pointer;
+    transition: background 0.2s ease;
+  }
+  .provider-pill:hover:enabled {
+    background: rgba(255, 255, 255, 0.1);
   }
   .provider-pill:disabled {
     cursor: default;
     opacity: 0.6;
   }
   .provider-note {
-    margin-left: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    color: var(--color-t-mid);
-    font-size: 12.5px;
+    padding-right: 4px;
+    font-size: 13px;
     font-weight: 500;
+    color: var(--color-t-mid);
+  }
+  .prov-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .prov-dot {
-    width: 7px;
-    height: 7px;
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
   }
   .caret {
+    flex-shrink: 0;
     color: var(--color-t-mid);
-    font-size: 10px;
+    transition: transform 0.3s var(--ease-land);
+  }
+  .caret.up {
+    transform: rotate(180deg);
   }
 
   /* provider dropdown */
@@ -1752,64 +1885,67 @@
     position: absolute;
     top: 46px;
     right: 14px;
-    width: 232px;
     z-index: 20;
-    background: var(--color-ink-1);
-    border: 1px solid var(--color-line);
-    border-radius: 13px;
+    width: 250px;
     padding: 6px;
-    box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.75);
-    animation: rise-in 0.14s ease both;
+    border-radius: 13px;
+    background: var(--color-ink-3);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+    max-height: calc(100vh - 266px);
+    overflow-y: auto;
+    transform-origin: 85% 0;
+    animation: drop-open 0.28s var(--ease-land);
+  }
+  @keyframes drop-open {
+    from {
+      opacity: 0;
+      transform: scale(0.92) translateY(-6px);
+    }
   }
   .dropdown-head {
-    font-family: var(--font-mono);
-    font-size: 9px;
-    letter-spacing: 0.14em;
-    color: var(--color-t-lo);
-    text-transform: uppercase;
-    padding: 8px 10px 7px;
+    padding: 7px 10px;
+    font-size: 13px;
+    color: var(--color-t-mid);
   }
   .prov-row {
+    width: 100%;
     display: flex;
     align-items: center;
-    gap: 11px;
-    width: 100%;
+    gap: 12px;
     padding: 9px 10px;
-    border-radius: 9px;
-    cursor: pointer;
     border: 0;
-    background: transparent;
+    border-radius: 9px;
     text-align: left;
+    background: transparent;
+    cursor: pointer;
   }
   .prov-row:hover {
-    background: rgba(255, 255, 255, 0.03);
+    background: rgba(255, 255, 255, 0.08);
   }
   .pdot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
     flex-shrink: 0;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
   }
   .pmeta {
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
   }
   .pname {
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 14.5px;
+    font-weight: 600;
     color: var(--color-t-hi);
   }
   .pmodel {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    color: var(--color-t-lo);
+    font-size: 12.5px;
+    color: var(--color-t-mid);
+    overflow-wrap: anywhere;
   }
   .pcheck {
     margin-left: auto;
-    color: var(--accent);
-    display: grid;
-    place-items: center;
+    color: var(--color-accent-text);
   }
 
   /* chat body */
@@ -1823,119 +1959,159 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 6px 14px 10px;
+    padding: 10px 18px 16px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 20px;
   }
   .msg {
-    display: flex;
-    gap: 10px;
     max-width: 100%;
-  }
-  .avatar {
-    position: relative;
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    margin-top: 2px;
-    background: radial-gradient(
-      circle at 50% 38%,
-      #fff 0%,
-      color-mix(in oklab, var(--accent) 85%, white) 26%,
-      var(--accent) 60%,
-      transparent 100%
-    );
-    box-shadow: 0 0 14px -3px var(--accent);
+    display: flex;
+    animation: rise-in 0.42s var(--ease-land);
   }
   .bubble {
-    padding: 11px 14px;
-    border-radius: 13px;
-    font-size: 13.5px;
-    line-height: 1.5;
-    color: var(--color-t-hi);
+    font-size: 15px;
+    line-height: 1.55;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   /* The intro text wraps in the template; pre-wrap would render those breaks. */
   .bubble.intro {
     white-space: normal;
+    color: var(--color-t-mid);
   }
-  .msg.sage .bubble {
-    background: var(--color-ink-2);
-    border: 1px solid var(--color-line-2);
-    border-top-left-radius: 5px;
-  }
+  /* A question flies up from the composer. */
   .msg.user {
     flex-direction: column;
     align-items: flex-end;
+    transform-origin: 100% 100%;
+    animation-name: fly-up;
+  }
+  @keyframes fly-up {
+    from {
+      opacity: 0;
+      transform: translateY(26px) scale(0.92);
+    }
   }
   .msg.user .bubble {
-    background: color-mix(in oklab, var(--accent) 16%, var(--color-ink-3));
-    border: 1px solid color-mix(in oklab, var(--accent) 24%, transparent);
-    border-top-right-radius: 5px;
+    max-width: 88%;
+    padding: 9px 14px;
+    border-radius: 14px 14px 4px 14px;
+    background: color-mix(in oklab, var(--accent) 30%, var(--color-ink-2));
+  }
+  /* A wide code block or table scrolls inside the answer, never widens the panel. */
+  .sage-col {
+    min-width: 0;
+  }
+  /* The answer sets its own wrapping; the template's line breaks around it must not render. */
+  .sage-col .bubble {
+    white-space: normal;
   }
   .meta {
-    font-family: var(--font-mono);
-    font-size: 10px;
+    margin-top: 6px;
+    font-size: 12.5px;
     color: var(--color-t-lo);
-    margin-top: 7px;
-    letter-spacing: 0.04em;
   }
   .copy-btn {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.04em;
+    margin-left: 6px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
     color: var(--color-t-mid);
     background: none;
-    border: 0;
-    padding: 0;
-    margin-left: 8px;
     cursor: pointer;
   }
   .copy-btn:hover {
     color: var(--color-t-hi);
+    background: rgba(255, 255, 255, 0.1);
   }
-  .answer-error {
+  .answer-error,
+  .chat-notice,
+  .shot-error {
     white-space: pre-wrap;
-  }
-  .chat-notice {
-    font-size: 12px;
+    overflow-wrap: anywhere;
+    color: var(--color-err);
   }
   .answer-error.spaced {
     margin-top: 8px;
   }
+  .chat-notice,
+  .shot-error {
+    font-size: 14px;
+  }
   .frame-chip {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 4px 9px 4px 4px;
-    border-radius: 8px;
-    background: var(--color-ink-3);
-    border: 1px solid var(--color-line);
-    font-family: var(--font-mono);
-    font-size: 9px;
-    letter-spacing: 0.04em;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 12.5px;
     color: var(--color-t-mid);
-    margin-bottom: 7px;
   }
   .frame-chip .thumb {
-    width: 24px;
-    height: 16px;
+    width: 36px;
+    height: 24px;
     border-radius: 4px;
-    background: linear-gradient(135deg, color-mix(in oklab, var(--accent) 52%, #17171b), #101013);
+    background: color-mix(in oklab, var(--accent) 40%, var(--color-ink-2));
   }
   .frame-chip canvas.thumb {
     object-fit: contain;
   }
-  /* the chat screenshot, shown before it is sent */
+  /* A band of light crosses the word, until the first of the answer is there. */
+  .thinking {
+    width: fit-content;
+    font-size: 15px;
+    font-weight: 600;
+    color: transparent;
+    background: linear-gradient(
+        100deg,
+        var(--color-t-lo) 35%,
+        color-mix(in oklab, var(--accent) 50%, white) 50%,
+        var(--color-t-lo) 65%
+      )
+      0 0 / 250% 100%;
+    background-clip: text;
+    animation: gleam 1.5s linear infinite;
+  }
+  @keyframes gleam {
+    from {
+      background-position: 125% 0;
+    }
+    to {
+      background-position: -25% 0;
+    }
+  }
+
+  /* a screenshot, shown before it is sent */
   .shot-preview {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
-    margin-bottom: 9px;
+    gap: 8px;
+    margin-bottom: 12px;
+    animation: rise-in 0.42s var(--ease-land);
+  }
+  .shot-frame {
+    position: relative;
+    max-width: 100%;
+    border-radius: 9px;
+    overflow: hidden;
+  }
+  /* It lands with the flash of a shutter: a white sheet that fades, which costs
+     the graphics card less than a filter over the picture. */
+  .shot-frame.landed::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: white;
+    opacity: 0;
+    animation: flash 0.55s ease-out;
+  }
+  @keyframes flash {
+    from {
+      opacity: 0.85;
+    }
   }
   .shot-canvas {
     display: block;
@@ -1943,8 +2119,6 @@
     height: auto;
     max-width: 100%;
     max-height: 30vh;
-    border-radius: 8px;
-    border: 1px solid var(--color-line);
   }
   .shot-actions {
     display: flex;
@@ -1960,216 +2134,177 @@
     object-fit: contain;
   }
   .shot-hint {
-    font-size: 11px;
-    color: var(--color-t-mid);
-  }
-  .shot-error {
-    white-space: pre-wrap;
-    font-size: 12px;
-    color: var(--color-err);
-  }
-  /* A wide code block or table scrolls inside the answer, never widens the panel. */
-  .sage-col {
-    min-width: 0;
-  }
-  /* The answer sets its own wrapping; the template's line breaks around it must not render. */
-  .sage-col .bubble {
-    white-space: normal;
-  }
-  .thinking {
-    display: inline-flex;
-    gap: 4px;
-    align-items: center;
-  }
-  .thinking i {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--color-t-mid);
-    animation: pulse-soft 1.2s ease-in-out infinite;
-  }
-  .thinking i:nth-child(2) {
-    animation-delay: 0.18s;
-  }
-  .thinking i:nth-child(3) {
-    animation-delay: 0.36s;
+    font-size: 13px;
+    color: var(--color-t-lo);
   }
 
   /* suggested prompt chips */
   .chips {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
-    padding-left: 36px;
   }
   .chip {
-    padding: 8px 12px;
+    min-height: 38px;
+    padding: 6px 14px;
+    border: 0;
     border-radius: 10px;
-    font-size: 12px;
-    color: var(--color-t-mid);
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid var(--color-line);
+    font-size: 14px;
+    font-weight: 600;
+    text-align: left;
+    color: var(--color-t-hi);
+    background: color-mix(in oklab, var(--accent) 13%, var(--color-ink-2));
     cursor: pointer;
+    animation: rise-in 0.42s var(--ease-land) backwards;
+    transition:
+      background 0.2s ease,
+      transform 0.3s var(--ease-land);
+  }
+  .chip:nth-child(2) {
+    animation-delay: 60ms;
+  }
+  .chip:nth-child(3) {
+    animation-delay: 120ms;
   }
   .chip:hover {
-    color: var(--color-t-hi);
-    border-color: color-mix(in oklab, var(--accent) 34%, transparent);
-  }
-  .recap {
-    align-items: center;
+    background: color-mix(in oklab, var(--accent) 30%, var(--color-ink-2));
+    transform: translateY(-1px);
   }
   .recap-when {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--color-t-lo);
   }
 
-  /* input row + footer */
+  /* composer: the question on its own line, and under it what goes with it */
   .inputbar {
-    padding: 10px 14px 8px;
-    border-top: 1px solid var(--color-line-2);
-  }
-  .inputrow {
+    min-height: 0;
     display: flex;
-    align-items: center;
-    gap: 9px;
+    flex-direction: column;
+    padding: 0 14px 10px;
   }
-  .attach-btn {
-    width: 40px;
-    height: 40px;
+  .composer {
     flex-shrink: 0;
-    display: grid;
-    place-items: center;
-    border-radius: 11px;
-    border: 1px solid color-mix(in oklab, var(--accent) 40%, transparent);
-    background: color-mix(in oklab, var(--accent) 12%, transparent);
-    color: var(--accent);
-    cursor: pointer;
+    border-radius: 14px;
+    background: var(--color-ink-2);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    transition: box-shadow 0.25s ease;
   }
-  .attach-btn.off {
-    border-color: var(--color-line);
-    background: rgba(255, 255, 255, 0.02);
-    color: var(--color-t-mid);
-  }
-  .attach-btn:disabled {
-    opacity: 0.4;
-    cursor: default;
+  /* The whole composer is the field's focus ring. */
+  .composer:has(.text-input:focus) {
+    box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 75%, transparent);
   }
   .text-input {
-    flex: 1;
-    min-width: 0;
-    height: 40px;
-    border-radius: 11px;
-    border: 1px solid var(--color-line);
-    background: var(--color-ink-2);
-    color: var(--color-t-hi);
-    font-family: var(--font-body);
-    font-size: 13px;
-    padding: 0 14px;
+    display: block;
+    width: 100%;
+    height: 46px;
+    padding: 4px 16px 0;
+    border: 0;
     outline: none;
+    font-size: 15px;
+    color: var(--color-t-hi);
+    background: transparent;
+    text-overflow: ellipsis;
   }
   .text-input::placeholder {
     color: var(--color-t-lo);
   }
-  .text-input:disabled {
-    opacity: 0.6;
+  .inputrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px 6px;
+  }
+  .attach-btn {
+    flex-shrink: 0;
+    min-width: 38px;
+    height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border: 0;
+    border-radius: 9px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--color-accent-text);
+    background: color-mix(in oklab, var(--accent) 22%, transparent);
+    cursor: pointer;
+    transition:
+      background 0.2s ease,
+      color 0.2s ease;
+  }
+  .hints-btn {
+    padding: 0 12px 0 9px;
+  }
+  .attach-btn.off {
+    color: var(--color-t-mid);
+    background: transparent;
+  }
+  .attach-btn:hover:enabled {
+    color: var(--color-t-hi);
+    background: color-mix(in oklab, var(--accent) 30%, transparent);
+  }
+  .attach-btn:disabled {
+    cursor: default;
+    opacity: 0.4;
   }
   .send-btn {
-    width: 40px;
-    height: 40px;
     flex-shrink: 0;
+    width: 44px;
+    height: 38px;
+    margin-left: auto;
     display: grid;
     place-items: center;
-    border-radius: 11px;
     border: 0;
+    border-radius: 9px;
+    color: var(--color-on-accent);
     background: var(--accent);
-    color: #0b0b0d;
     cursor: pointer;
+    transition:
+      transform 0.3s var(--ease-land),
+      background 0.25s ease,
+      color 0.25s ease;
+  }
+  .send-btn:hover:enabled {
+    transform: scale(1.06);
+  }
+  .send-btn:active:enabled {
+    transform: scale(0.92);
+    transition-duration: 0.08s;
   }
   .send-btn:disabled {
-    opacity: 0.45;
+    color: var(--color-t-lo);
+    background: rgba(255, 255, 255, 0.08);
     cursor: default;
   }
   .footer {
+    flex-shrink: 0;
     display: flex;
-    align-items: center;
+    flex-wrap: wrap;
     justify-content: space-between;
-    gap: 10px;
-    padding: 8px 2px 2px;
-    font-family: var(--font-mono);
-    font-size: 10px;
+    gap: 2px 10px;
+    padding: 8px 4px 0;
+    font-size: 12.5px;
     color: var(--color-t-lo);
+    overflow-wrap: anywhere;
   }
 
   /* translate view */
   .translate {
-    padding: 4px 14px 14px;
+    padding: 6px 18px 16px;
     gap: 14px;
   }
   .lang-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-  }
-  .lang-chip {
-    padding: 8px 12px;
-    border-radius: 10px;
-    font-size: 12px;
-    color: var(--color-t-mid);
-    background: var(--color-ink-2);
-    border: 1px solid var(--color-line);
-  }
-  .lang-chip.accent {
-    color: var(--accent);
-    border-color: color-mix(in oklab, var(--accent) 32%, transparent);
-    background: color-mix(in oklab, var(--accent) 12%, transparent);
-  }
-  .lang-arrow {
+    gap: 9px;
+    font-size: 14px;
     color: var(--color-t-lo);
   }
-  .translate-empty {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    gap: 6px;
-  }
-  .te-title {
-    font-size: 13.5px;
-    color: var(--color-t-mid);
-  }
-  .te-sub {
-    font-size: 12px;
-    color: var(--color-t-lo);
-  }
-  .translate-actions {
-    display: flex;
-    justify-content: center;
-    gap: 10px;
-  }
-  .recapture {
-    padding: 9px 16px;
-    border-radius: 11px;
-    border: 1px solid var(--color-line);
-    background: var(--color-ink-2);
-    color: var(--color-t-mid);
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: not-allowed;
-    opacity: 0.7;
-  }
-  .recapture.live {
-    cursor: pointer;
-    opacity: 1;
+  .lang-to {
+    font-weight: 600;
     color: var(--color-t-hi);
-  }
-  .recapture.live:hover {
-    border-color: color-mix(in oklab, var(--accent) 34%, transparent);
-  }
-  .recapture.live:disabled {
-    cursor: default;
-    opacity: 0.45;
   }
   .translate-result {
     flex: 1;
@@ -2179,21 +2314,178 @@
     flex-direction: column;
   }
   .translate-text {
-    font-size: 13.5px;
-    line-height: 1.55;
-    color: var(--color-t-hi);
+    font-size: 17px;
+    line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    animation: rise-in 0.42s var(--ease-land);
   }
-  @keyframes pulse-soft {
-    0%,
-    100% {
-      opacity: 0.82;
-      transform: scale(1);
+  .translate-empty {
+    margin: auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .te-title {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .te-title.failed {
+    color: var(--color-err);
+  }
+  .te-sub {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--color-t-mid);
+  }
+  .translate-actions {
+    display: flex;
+    gap: 8px;
+  }
+  .recapture {
+    height: 38px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-t-hi);
+    background: rgba(255, 255, 255, 0.1);
+    cursor: pointer;
+    transition: background 0.2s ease;
+  }
+  .recapture:hover:enabled {
+    background: rgba(255, 255, 255, 0.18);
+  }
+  .recapture:disabled {
+    cursor: default;
+    opacity: 0.45;
+  }
+  .translate-actions .recapture {
+    height: 46px;
+  }
+  .translate-actions .go {
+    flex: 1;
+    font-weight: 700;
+    color: var(--color-on-accent);
+    background: var(--accent);
+  }
+  .translate-actions .go:hover:enabled {
+    background: color-mix(in oklab, var(--accent) 88%, white);
+  }
+
+  /* In a low window the picture gives way first: small, its buttons beside it, scrolling at worst.
+     The question field and the footer never leave the panel. */
+  @media (max-height: 720px) {
+    .shot-preview,
+    .shot-preview.wide {
+      min-height: 0;
+      overflow-y: auto;
+      flex-flow: row wrap;
+      align-items: center;
+      align-content: start;
+      gap: 8px 12px;
     }
-    50% {
-      opacity: 1;
-      transform: scale(1.07);
+    .shot-preview .shot-canvas,
+    .shot-preview.wide .shot-canvas {
+      width: auto;
+      max-width: calc(100vw - 160px);
+      max-height: 96px;
+    }
+    .shot-actions {
+      flex-direction: column;
+    }
+    .shot-hint,
+    .shot-error {
+      flex-basis: 100%;
+    }
+    .translate-result {
+      min-height: 52px;
+    }
+  }
+  @media (max-height: 520px) {
+    .overlay-root {
+      padding: 6px;
+    }
+    .titlebar {
+      padding: 4px 8px 4px 14px;
+    }
+    .gamebar {
+      margin: 0 10px 6px;
+      padding: 3px 10px 3px 4px;
+    }
+    .game-tile {
+      width: 36px;
+      height: 36px;
+      font-size: 17px;
+    }
+    .link-btn {
+      height: 36px;
+      margin: 0 10px 6px;
+    }
+    .tabrow {
+      padding: 0 10px 6px;
+    }
+    .tab {
+      height: 30px;
+    }
+    .provider-pill,
+    .provider-note {
+      min-height: 36px;
+    }
+    .dropdown {
+      top: 40px;
+      right: 10px;
+      max-height: calc(100vh - 152px);
+    }
+    .link-btn ~ .tabrow .dropdown {
+      max-height: calc(100vh - 194px);
+    }
+    .dropdown-head {
+      padding: 4px 10px;
+    }
+    .prov-row {
+      padding: 6px 10px;
+    }
+    .msglist {
+      padding: 6px 14px 8px;
+      gap: 12px;
+    }
+    .shot-preview {
+      margin-bottom: 8px;
+    }
+    .shot-preview .shot-canvas,
+    .shot-preview.wide .shot-canvas {
+      max-width: calc(100vw - 214px);
+      max-height: 64px;
+    }
+    .shot-actions {
+      flex-direction: row;
+    }
+    .inputbar {
+      padding: 0 10px 6px;
+    }
+    .text-input {
+      height: 40px;
+    }
+    .inputrow {
+      padding: 0 5px 5px;
+    }
+    .footer {
+      padding-top: 4px;
+    }
+    .translate {
+      padding: 2px 14px 10px;
+      gap: 8px;
+    }
+    .translate-actions .recapture {
+      height: 38px;
+    }
+  }
+  /* The narrowest window has room for the tabs' words or their pictures, not for both. */
+  @media (max-width: 360px) {
+    .tab svg {
+      display: none;
     }
   }
 </style>
