@@ -49,12 +49,20 @@ All notable changes to this project are documented here. The format is based on
 - **The library is not scanned when the launcher cannot tell whether it may be
   saved.** The scan could show a list without play time.
 - **Games whose program ends in `.EXE` in capitals can be launched.**
+- **An answer stopped before its first word says "Stopped."** instead of showing an
+  empty bubble.
 - **A command line tool that is not installed is no longer shown as available** when
   the WSL shell prints text at every prompt.
 - **Quitting stops a running translation.**
 - **After Ctrl+Shift+T, the Translate button shows that Enter will send.**
 - **A long program path no longer runs out of the panel.**
 - **The chat comes back when New chat fails** instead of leaving the panel empty.
+
+### Infrastructure
+
+- **CI starts the built program.** On a clean Windows account it opens a stored
+  library, a second copy, the panel over another program's window, takes a
+  screenshot and quits. No AI provider is asked.
 
 ## 2.2.2 - 2026-12-11
 

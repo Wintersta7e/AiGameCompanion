@@ -984,6 +984,117 @@ const permissionCases: readonly Case[] = [
   },
 ];
 
+// The two allowed uploads: the audited exe, and a failed start's evidence.
+const UPLOAD_USES =
+  '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n';
+const EXE_STEP = [
+  '      - name: Hand over the exe\n',
+  UPLOAD_USES,
+  '        with:\n',
+  '          name: app-smoke-exe\n',
+  '          path: release/launcher.exe\n',
+  '          if-no-files-found: error\n',
+  '          retention-days: 1\n',
+  '          overwrite: true\n',
+].join('');
+const EVIDENCE_IF = "        if: failure() && runner.environment == 'github-hosted'\n";
+const EVIDENCE_STEP = [
+  '      - name: Keep the evidence\n',
+  EVIDENCE_IF,
+  UPLOAD_USES,
+  '        with:\n',
+  '          name: app-smoke-evidence\n',
+  `          path: \${{ runner.temp }}/app-smoke\n`,
+  '          retention-days: 3\n',
+  '          overwrite: true\n',
+].join('');
+const RUST_JOB = job('rust', 'Windows rows', 'windows-2025-vs2026', 'rust');
+const AUDIT_JOB = job('release-audit', 'Release rows', 'ubuntu-24.04', 'release-audit');
+const SMOKE_JOB = job('app-smoke', 'Built app rows', 'windows-2025-vs2026', 'app-smoke');
+const uploadCi = (audit: string, smoke: string): string =>
+  swap(
+    swap(CLEAN_CI, AUDIT_JOB, `${AUDIT_JOB}${audit}${SMOKE_JOB}${smoke}`),
+    'needs: [rust,',
+    'needs: [app-smoke, rust,',
+  );
+const UPLOADING_CI = uploadCi(EXE_STEP, EVIDENCE_STEP);
+const UPLOADING_OTHER = swap(
+  PR_TEXT,
+  job('pr-text', 'PR title, body and branch name', 'ubuntu-24.04', 'pr-text'),
+  `${job('release-audit', 'Other rows', 'ubuntu-24.04', 'other')}${EXE_STEP}`,
+);
+const upload = (name: string, text: string, expect = ['artifact upload']): Case => ({
+  name,
+  files: ci(text),
+  list: `${CLEAN_LIST}${row('built app', 'app-smoke', 'ci-only', 'node scripts/smoke.ts')}\n`,
+  expect,
+});
+
+const uploadCases: readonly Case[] = [
+  upload('the exe for one day and the evidence of a failure', UPLOADING_CI, []),
+  upload('the evidence step in the audit job', uploadCi(EVIDENCE_STEP, '')),
+  upload('the exe step in the app-smoke job', uploadCi('', EXE_STEP)),
+  upload('the exe step in another job', swap(UPLOADING_CI, RUST_JOB, `${RUST_JOB}${EXE_STEP}`)),
+  upload('the exe step twice in its job', uploadCi(`${EXE_STEP}${EXE_STEP}`, EVIDENCE_STEP)),
+  upload('the exe as a download', swap(UPLOADING_CI, 'name: app-smoke-exe', 'name: launcher')),
+  upload('the whole release folder', swap(UPLOADING_CI, 'release/launcher.exe', 'release')),
+  upload('the exe without a retention', swap(UPLOADING_CI, '          retention-days: 1\n', '')),
+  upload('the exe for two days', swap(UPLOADING_CI, 'retention-days: 1', 'retention-days: 2')),
+  upload(
+    'the exe with one more option',
+    swap(
+      UPLOADING_CI,
+      '          retention-days: 1\n',
+      '          retention-days: 1\n          archive: false\n',
+    ),
+  ),
+  upload('the evidence of another folder', swap(UPLOADING_CI, '}}/app-smoke', '}}')),
+  upload(
+    'the evidence without a retention',
+    swap(UPLOADING_CI, '          retention-days: 3\n', ''),
+  ),
+  upload(
+    'the evidence for thirty days',
+    swap(UPLOADING_CI, 'retention-days: 3', 'retention-days: 30'),
+  ),
+  upload('the evidence of every run', swap(UPLOADING_CI, EVIDENCE_IF, '')),
+  upload(
+    'the evidence from any runner',
+    swap(UPLOADING_CI, EVIDENCE_IF, '        if: failure()\n'),
+  ),
+  upload(
+    "somebody else's upload action",
+    uploadCi(swap(EXE_STEP, 'uses: actions/', 'uses: someone/'), EVIDENCE_STEP),
+  ),
+  upload('an upload in a comment', `${UPLOADING_CI}# actions/upload-artifact\n`),
+  upload(
+    'an upload in capitals',
+    swap(
+      UPLOADING_CI,
+      RUST_JOB,
+      `${RUST_JOB}${swap(EXE_STEP, 'upload-artifact', 'Upload-Artifact')}`,
+    ),
+  ),
+  {
+    name: 'the exe step in another workflow',
+    files: { ...ci(CLEAN_CI), '.github/workflows/other.yml': UPLOADING_OTHER },
+    list: `${CLEAN_LIST}${row('other', 'other', 'both', 'true')}\n`,
+    expect: ['artifact upload'],
+  },
+  {
+    name: 'an upload in a workflow the parser refuses',
+    files: ci(CLEAN_CI),
+    tracked: { '.github/workflows/extra.yml': 'uses: actions/upload-artifact@v7\n' },
+    expect: ['artifact upload'],
+  },
+  {
+    name: 'an upload outside a workflow',
+    files: ci(CLEAN_CI),
+    tracked: { 'scripts/notes.txt': 'upload-artifact\n' },
+    expect: [],
+  },
+];
+
 const banned = (
   name: string,
   tracked: Readonly<Record<string, string>>,
@@ -1010,11 +1121,6 @@ const bannedCases: readonly Case[] = [
   banned(
     'a heap flag in a workflow',
     { '.github/workflows/extra.yml': j('env:\n  NODE_', 'OPTIONS: x\n') },
-    hit,
-  ),
-  banned(
-    'an artifact upload in a workflow',
-    { '.github/workflows/extra.yml': j('uses: actions/upload-', 'artifact@v7\n') },
     hit,
   ),
   ...[
@@ -1056,11 +1162,6 @@ const bannedCases: readonly Case[] = [
   ),
   banned('a claim outside its scope', { 'crates/launcher/src/a.ts': j('// all ', 'green\n') }, []),
   banned(
-    'an artifact upload outside a workflow',
-    { 'scripts/notes.txt': j('upload-', 'artifact\n') },
-    [],
-  ),
-  banned(
     'an advisory tool outside its scope',
     { 'crates/launcher/notes.md': j('cargo ', 'audit\n') },
     [],
@@ -1074,6 +1175,7 @@ const cases = [
   ...lockedCases,
   ...permissionCases,
   ...reviewCases,
+  ...uploadCases,
   ...bannedCases,
 ];
 const results = [...(await Promise.all(cases.map((c) => runCase(c)))), ...constantCases()];

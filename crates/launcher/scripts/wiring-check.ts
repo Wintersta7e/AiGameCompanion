@@ -4,7 +4,8 @@
 // review step on pull requests, the triggers, colour
 // settings, the required job names, --locked on every cargo call that reads
 // the dependency graph, read-only token permissions (one named job may delete
-// caches), and text that must not come back (a fetching front door, a retired tool, a claim of equal checks).
+// caches), artifact uploads only in the two named forms, and text that must not
+// come back (a fetching front door, a retired tool, a claim of equal checks).
 //
 //   node crates/launcher/scripts/wiring-check.ts
 //
@@ -120,6 +121,7 @@ const JOB_KEYS = new Set([
   'permissions',
   'defaults',
   'env',
+  'outputs',
   'steps',
   'continue-on-error',
 ]);
@@ -879,6 +881,7 @@ export function checkWiring(input: WiringInput): WiringResult {
     ...locked.failures,
     ...permissions.failures,
     ...checkBannedText(input, rows),
+    ...checkUploads(input),
     ...unrecognised,
     ...names.failures,
   ];
@@ -1107,7 +1110,6 @@ const bannedIn = (file: TrackedFile): { readonly needle: string; readonly what: 
   };
   if (file.path === 'scripts/ci-check.sh' || isWorkflowFile(file.path))
     add(FETCHING, file.text, 'a fetching or heap-flag front door');
-  if (isWorkflowFile(file.path)) add([ARTIFACT_UPLOAD], file.text, 'an artifact upload');
   // The baselines are generated test ids, not prose; a test name may hold any word.
   const prose = !file.path.startsWith('scripts/test-baselines/');
   if (
@@ -1123,6 +1125,74 @@ const bannedIn = (file: TrackedFile): { readonly needle: string; readonly what: 
     add(NOT_ADOPTED, lower, 'a tool that was not adopted');
   return hits;
 };
+
+// The two uploads a workflow may hold, by their ci.yml job: the audited exe for
+// the job that starts it, and what a failed start left behind. Releases are
+// built and published by hand, so no other build may become a download, and
+// nothing that no job or person reads is kept.
+const UPLOADS: ReadonlyMap<string, { readonly when: string; readonly options: YamlMapping }> =
+  new Map([
+    [
+      'release-audit',
+      {
+        when: '',
+        options: new Map([
+          ['name', 'app-smoke-exe'],
+          ['path', 'release/launcher.exe'],
+          ['if-no-files-found', 'error'],
+          ['retention-days', '1'],
+          ['overwrite', 'true'],
+        ]),
+      },
+    ],
+    [
+      'app-smoke',
+      {
+        when: "failure() && runner.environment == 'github-hosted'",
+        options: new Map([
+          ['name', 'app-smoke-evidence'],
+          ['path', `\${{ runner.temp }}/app-smoke`],
+          ['retention-days', '3'],
+          ['overwrite', 'true'],
+        ]),
+      },
+    ],
+  ]);
+
+const isAllowedUpload = (job: Job, step: YamlMapping): boolean => {
+  const upload = UPLOADS.get(job.id);
+  const options = asMapping(step.get('with'));
+  return (
+    upload !== undefined &&
+    (asText(step.get('uses')) ?? '').startsWith(`actions/${ARTIFACT_UPLOAD}@`) &&
+    bare(asText(step.get('if')) ?? '') === upload.when &&
+    options.size === upload.options.size &&
+    [...upload.options].every(([key, value]) => options.get(key) === value)
+  );
+};
+
+// Every mention in a workflow file must be an allowed step's, one per job. A
+// mention the parser does not see, in a comment or a script, is one too many.
+const checkUploads = (input: WiringInput): Failure[] =>
+  input.trackedFiles
+    .filter((file) => isWorkflowFile(file.path))
+    .map((file) => {
+      const ci = input.workflows.find(
+        (workflow) => workflow.file === file.path && baseName(file.path) === 'ci.yml',
+      );
+      return {
+        file: file.path,
+        mentioned: file.text.toLowerCase().split(ARTIFACT_UPLOAD).length - 1,
+        allowed: (ci?.jobs ?? []).filter((job) =>
+          job.steps.some((step) => isAllowedUpload(job, step)),
+        ).length,
+      };
+    })
+    .filter(({ mentioned, allowed }) => mentioned !== allowed)
+    .map(({ file, mentioned, allowed }) => ({
+      condition: 'artifact upload',
+      message: `${file} names ${ARTIFACT_UPLOAD} ${mentioned} times, ${allowed} of them in an allowed form`,
+    }));
 
 const checkBannedText = (input: WiringInput, rows: readonly ListRow[]): Failure[] => {
   const files: TrackedFile[] = [

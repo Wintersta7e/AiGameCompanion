@@ -91,6 +91,7 @@ Overlay: a show over another game keeps no earlier translation run
 Overlay: a stored color is found by the name the backend cleaned run
 Overlay: a translation that lands after a newer screenshot is not shown under it run
 Overlay: an answer for a chat no longer on screen is not shown run
+Overlay: an answer stopped before its first word says so run
 Overlay: an earlier translation is not shown under a newer screenshot run
 Overlay: hints first goes with each question and offers its follow-ups run
 Overlay: nothing is sent about a window until it is linked run

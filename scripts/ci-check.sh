@@ -1919,6 +1919,9 @@ declare_table() {
 		tools=node,npm:knip dir=crates/launcher count='^knip: [0-9]+ project files resolved$' \
 		zero='^knip: ([0-9]+) project files resolved$' \
 		cmd='source ../../scripts/ci-check.sh && node node_modules/knip/bin/knip.js --include dependencies,unlisted,unresolved --debug --no-progress | knip_project_files'
+	row name='app smoke self-test' tags=frontend category=both target=any tools=node \
+		count='^app smoke self-test: ' zero='cases ([0-9]+)' \
+		cmd='node crates/launcher/scripts/app-smoke.selftest.ts'
 	row name='test identity self-test' tags=frontend category=both target=any tools=node,git \
 		count='^test identity self-test: ' zero='cases ([0-9]+)' cmd='node crates/launcher/scripts/test-ids.selftest.ts'
 	# The run writes its coverage beside the TAP output; the old file goes first, so
@@ -1974,6 +1977,11 @@ declare_table() {
 		tools=rust,node,npm:vite,jq,unzip,cmp,sha256sum,strings,llvm-readobj count='^release assets check: ' \
 		zero='^release assets check: files ([0-9]+)' \
 		cmd="v=\$(scripts/release-assets.sh version) && scripts/release-assets.sh check \"\${v}\" release/assets"
+	# Starts the exe the release-audit job hands over: CI only, a run takes the
+	# screen and the keyboard and wants an account without the program's data.
+	row name='built app' tags=app-smoke category=ci-only target=any tools=node \
+		count='^built app: |^not run: ' zero='^built app: ok ([0-9]+)' \
+		cmd='node crates/launcher/scripts/app-smoke.ts release/launcher.exe'
 	row name='secret scan self-test' tags=secrets category=both target=any tools=gitleaks,git \
 		count='^secret scan self-test: ' zero='cases run ([0-9]+)' \
 		cmd='source scripts/ci-check.sh && secret_scan_self_test'
