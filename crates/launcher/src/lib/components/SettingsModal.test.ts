@@ -118,3 +118,19 @@ void test('SettingsModal: no CLI is called missing before anyone has looked for 
   await modal.unmount();
   backend.availability = availability;
 });
+
+void test('SettingsModal: Save chats says that searches and page links are kept too', async () => {
+  const modal = await mountComponent(url, { open: true });
+  const section = [...modal.target.querySelectorAll('button')].find(
+    (b) => b.textContent.trim() === 'Launcher',
+  );
+  assert.ok(section, 'no Launcher section');
+  section.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event);
+  await settle();
+  assert.match(modal.target.textContent, /Save chats/u);
+  assert.match(
+    modal.target.textContent,
+    /chat text on this PC, with the searches and page links of answers/u,
+  );
+  await modal.unmount();
+});

@@ -15,6 +15,7 @@ const APP_COMMANDS: &[&str] = &[
     "open_url",
     "open_config_folder",
     "set_hints_first",
+    "set_web_search",
     "ask_sage",
     "cancel_sage",
     "available_providers",

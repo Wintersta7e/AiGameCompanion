@@ -8,13 +8,33 @@ use crate::commands::settings::checked_link;
 
 /// Why a search is refused to a provider that cannot search, as the overlay
 /// shows it.
-pub(crate) const CANNOT_SEARCH: &str = "Search works with Claude and Codex.";
+pub(crate) const CANNOT_SEARCH: &str = "Search works with Claude and OpenAI.";
 
 /// Whether an answer of `provider` can draw on a web search.
 pub(crate) const fn can_search(provider: Provider) -> bool {
     match provider {
         Provider::Claude | Provider::Openai => true,
         Provider::Gemini => false,
+    }
+}
+
+/// Who can search the web, for the switch in the overlay.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SearchSupport {
+    /// The providers `can_search` allows.
+    pub(crate) can_search: Vec<Provider>,
+    /// Why the switch is off with any other.
+    pub(crate) cannot_search: &'static str,
+}
+
+/// What `can_search` says, as the pages are told.
+pub(super) fn support() -> SearchSupport {
+    SearchSupport {
+        can_search: Provider::ALL
+            .into_iter()
+            .filter(|provider| can_search(*provider))
+            .collect(),
+        cannot_search: CANNOT_SEARCH,
     }
 }
 
@@ -351,7 +371,7 @@ mod tests {
                     let expected = match provider {
                         _ if !search || recap => Ok(false),
                         Provider::Claude | Provider::Openai => Ok(true),
-                        Provider::Gemini => Err("Search works with Claude and Codex."),
+                        Provider::Gemini => Err("Search works with Claude and OpenAI."),
                     };
                     assert_eq!(
                         gate, expected,
@@ -674,6 +694,20 @@ mod tests {
                 assert_eq!(sent, expected, "{next:?}, {name}");
             }
         }
+    }
+
+    #[test]
+    fn search_support_mirrors_rust() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../src/lib/utils/search.ts"
+        ));
+        let json = serde_json::to_value(support()).unwrap();
+        let rust = crate::util::json_fields(&json);
+        let typescript = crate::util::ts_fields(source, "interface SearchSupport {");
+        assert_eq!(typescript.len(), 2, "{typescript:?}");
+        let mismatches = crate::util::mirror_mismatches(&typescript, &rust, &rust, source);
+        assert!(mismatches.is_empty(), "{mismatches:#?}");
     }
 
     #[test]

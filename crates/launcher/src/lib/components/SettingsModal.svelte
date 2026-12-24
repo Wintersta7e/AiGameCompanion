@@ -96,7 +96,7 @@
     {
       key: 'save_chats',
       label: 'Save chats',
-      sub: "Keeps each game's chat text on this PC — never screenshots. Up to the last 20 exchanges are sent with each question. Turning this off keeps saved chats until you delete them.",
+      sub: "Keeps each game's chat text on this PC, with the searches and page links of answers that searched the web — never screenshots. Up to the last 20 exchanges are sent with each question. Turning this off keeps saved chats until you delete them.",
     },
   ];
 

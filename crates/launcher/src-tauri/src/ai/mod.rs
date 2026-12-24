@@ -70,6 +70,9 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
+    /// Every provider, in the order the pages list them.
+    pub(crate) const ALL: [Self; 3] = [Self::Gemini, Self::Claude, Self::Openai];
+
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Gemini => "gemini",
@@ -189,6 +192,8 @@ pub(crate) struct ProviderAvailability {
     pub openai: bool,
     #[serde(flatten)]
     pub detection: CliDetection,
+    #[serde(flatten)]
+    pub search: search::SearchSupport,
     /// The Gemini model a request names now.
     pub gemini_model: String,
     /// The Gemini model used when Settings names none.
@@ -472,6 +477,7 @@ impl AiState {
                 claude_where: cli.claude.location().to_owned(),
                 openai_where: cli.codex.location().to_owned(),
             },
+            search: search::support(),
             gemini_model: gemini::resolve_model(settings_model, &presence.file_model),
             gemini_fallback_model: gemini::resolve_model("", &presence.file_model),
             claude_model: cli::DEFAULT_CLAUDE_MODEL.to_owned(),
@@ -1511,6 +1517,21 @@ mod tests {
         detect(true);
     }
 
+    /// The page learns who can search from the function that gates a request,
+    /// with the reason it shows for everyone else.
+    #[test]
+    fn the_pages_are_told_who_can_search() {
+        let told = serde_json::to_value(AiState::default().availability("")).unwrap();
+        let able: Vec<&str> = all_providers()
+            .into_iter()
+            .filter(|provider| search::can_search(*provider))
+            .map(Provider::as_str)
+            .collect();
+        assert_eq!(told["can_search"], serde_json::json!(able));
+        assert_eq!(told["cannot_search"], search::CANNOT_SEARCH);
+        assert!(!able.is_empty(), "no provider can search");
+    }
+
     /// A request that finishes inside the total limit keeps its answer; one
     /// still running at the limit ends with the timed-out message.
     #[tokio::test]
@@ -2108,9 +2129,9 @@ mod tests {
     }
 
     /// Every provider. A new variant fails to compile in the match; add it to
-    /// the list too.
+    /// `Provider::ALL` too.
     fn all_providers() -> [Provider; 3] {
-        let all = [Provider::Gemini, Provider::Claude, Provider::Openai];
+        let all = Provider::ALL;
         for provider in all {
             match provider {
                 Provider::Gemini | Provider::Claude | Provider::Openai => {}
@@ -2741,7 +2762,7 @@ mod tests {
         } else if !recap && asked.search && provider == Provider::Gemini {
             Some((
                 RefusalCode::SearchUnavailable,
-                "Search works with Claude and Codex.",
+                "Search works with Claude and OpenAI.",
             ))
         } else {
             None

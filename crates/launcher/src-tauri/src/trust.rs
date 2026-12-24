@@ -126,6 +126,7 @@ pub(crate) mod tests {
         "link_game",
         "open_url",
         "set_hints_first",
+        "set_web_search",
         "take_shot",
         "shot_png",
         "drop_shot",

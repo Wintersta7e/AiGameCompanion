@@ -6,11 +6,15 @@ export interface LauncherSettings {
   active_provider: string;
   gemini_model: string;
   save_chats: boolean;
-  // Shown and switched only in the overlay; Save keeps the stored value.
+  // Shown and switched only in the overlay; Save keeps the stored values.
   hints_first?: boolean;
+  web_search?: boolean;
 }
 
-/** What `available_providers` answers; mirrors Rust's `ProviderAvailability`. */
+/**
+ * What `available_providers` answers; mirrors Rust's `ProviderAvailability`, without
+ * who can search the web: only the overlay reads that.
+ */
 export interface ProviderAvailability {
   gemini: boolean;
   claude: boolean;
