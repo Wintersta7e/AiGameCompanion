@@ -422,6 +422,33 @@ void test('Overlay: Stop cancels the request and later text is dropped', async (
   assert.ok(labelled('Send'), 'no question can be asked after Stop');
 });
 
+/** The last answer without the line under it that names its model. */
+const says = () =>
+  [...overlay.target.querySelectorAll(':scope .msg.sage .bubble')].at(-1)?.textContent.trim() ?? '';
+
+void test('Overlay: an answer stopped before its first word says so', async () => {
+  await ask('Will you ever start?');
+  assert.match(says(), /^Thinking/u);
+  await click(labelled('Stop'));
+  assert.equal(says(), 'Stopped.');
+
+  const halfway = await ask('And this one?');
+  halfway.send({ kind: 'chunk', text: 'ONCE UPON' });
+  await settle();
+  await click(labelled('Stop'));
+  assert.equal(says(), 'ONCE UPON', 'a half answer gets nothing new');
+
+  const failed = await ask('And a failing one?');
+  failed.send({ kind: 'error', message: 'the provider is busy' });
+  await settle();
+  assert.equal(says(), '[error] the provider is busy');
+
+  const empty = await ask('And one without a word?');
+  empty.finish();
+  await settle();
+  assert.equal(says(), '', 'a finished answer was not stopped');
+});
+
 void test('Overlay: a failed answer shows why and offers nothing to copy', async () => {
   const request = await ask('What is this?');
   request.send({ kind: 'error', message: 'the provider is busy' });

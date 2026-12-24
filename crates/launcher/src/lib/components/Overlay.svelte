@@ -902,6 +902,10 @@
     inputEl?.focus();
   }
 
+  // Stopped before its first word: without a word of its own the bubble is empty.
+  const stoppedEmpty = (m: Msg) =>
+    !m.streaming && !m.complete && m.error === undefined && m.content.trim() === '';
+
   // A finished or stopped answer with text can be copied.
   const copyable = (m: Msg) => !m.streaming && m.content.trim() !== '';
 
@@ -1289,6 +1293,8 @@
                       />
                       {#if m.streaming && !m.content}
                         <div class="thinking">Thinking…</div>
+                      {:else if stoppedEmpty(m)}
+                        <div class="stopped">Stopped.</div>
                       {/if}
                       {#if m.error}
                         <div
@@ -2181,6 +2187,9 @@
     object-fit: contain;
   }
   /* A band of light crosses the word, until the first of the answer is there. */
+  .stopped {
+    color: var(--color-t-lo);
+  }
   .thinking {
     width: fit-content;
     font-size: 15px;

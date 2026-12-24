@@ -49,6 +49,8 @@ All notable changes to this project are documented here. The format is based on
 - **The library is not scanned when the launcher cannot tell whether it may be
   saved.** The scan could show a list without play time.
 - **Games whose program ends in `.EXE` in capitals can be launched.**
+- **An answer stopped before its first word says "Stopped."** instead of showing an
+  empty bubble.
 - **A command line tool that is not installed is no longer shown as available** when
   the WSL shell prints text at every prompt.
 - **Quitting stops a running translation.**
