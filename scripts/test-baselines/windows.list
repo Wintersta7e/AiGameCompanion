@@ -10,6 +10,7 @@ ai::cli::tests::a_cut_drops_only_a_split_character run
 ai::cli::tests::a_doubtful_wsl_home_is_no_home run
 ai::cli::tests::a_failed_wsl_home_lookup_is_tried_again run
 ai::cli::tests::a_long_stderr_tail_is_cut_in_the_failure_messages run
+ai::cli::tests::a_new_step_ends_the_request_once_a_switch_is_missing run
 ai::cli::tests::a_refused_switch_does_not_cost_the_answer run
 ai::cli::tests::a_refused_switch_is_kept_once run
 ai::cli::tests::a_searched_answer_brings_what_was_found run

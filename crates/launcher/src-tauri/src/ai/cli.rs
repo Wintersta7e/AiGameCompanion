@@ -104,7 +104,8 @@ pub(super) struct Clis {
 /// turns it off: open a picture file it picks, draw, start further agents, and
 /// use the user's apps, plugins, hooks and goals. Every request turns all of
 /// them off. An update may drop one of these names, and Codex then refuses to
-/// start; only a name in this list may be left out to get past that.
+/// start; only a name in this list may be left out to get past that, and a step
+/// this build does not know then ends the request (`UnknownStep::Stop`).
 const CODEX_SWITCHES: [&str; 8] = [
     "features.view_image",
     "features.image_generation",
@@ -1117,6 +1118,18 @@ const CODEX_SEARCH: &str = "web_search";
 /// a setting: an answer goes on after it.
 const CODEX_HARMLESS: [&str; 4] = ["agent_message", "reasoning", "todo_list", "error"];
 
+/// What becomes of a step whose kind this build does not know.
+#[derive(Debug, PartialEq, Eq)]
+enum UnknownStep {
+    /// It is logged, and the answer goes on.
+    Log,
+    /// One was logged, which is enough for a request.
+    Logged,
+    /// It ends the request: Codex runs without one of `CODEX_SWITCHES`, and
+    /// what that switch held back may come under a new name.
+    Stop,
+}
+
 /// Reads the events of `codex exec --json`. Only the last message of the turn
 /// is the answer, and only once the turn has ended: the ones before it say
 /// what Codex is about to do.
@@ -1128,8 +1141,7 @@ struct CodexParser {
     answered: bool,
     /// The newest `error` event: maybe the end, maybe a retry's notice.
     error: Option<String>,
-    /// An unknown step was logged.
-    told: bool,
+    unknown_step: UnknownStep,
     found: SearchFindings,
 }
 
@@ -1141,7 +1153,7 @@ impl CodexParser {
             message: None,
             answered: false,
             error: None,
-            told: false,
+            unknown_step: UnknownStep::Log,
             found: SearchFindings::default(),
         }
     }
@@ -1193,6 +1205,7 @@ impl CodexParser {
     fn item(&mut self, item: &serde_json::Value, completed: bool) -> Option<Parsed> {
         use serde_json::Value;
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        let known = [CODEX_SEARCH, CODEX_TOOL].contains(&kind) || CODEX_HARMLESS.contains(&kind);
         let guard = if kind == CODEX_TOOL {
             self.tool_guard(item)
         } else {
@@ -1201,6 +1214,9 @@ impl CodexParser {
                 .chain((!self.search).then_some(CODEX_SEARCH))
                 .find(|act| *act == kind)
                 .map(Guard::Step)
+                .or_else(|| {
+                    (!known && self.unknown_step == UnknownStep::Stop).then_some(Guard::NewTool)
+                })
         };
         if let Some(guard) = guard {
             tracing::warn!("{}", guard_line(self.request_id, "Codex", &guard));
@@ -1216,9 +1232,8 @@ impl CodexParser {
             let tool = item.get("tool").and_then(Value::as_str);
             self.found.failed |= tool == Some(CODEX_SEARCH_TOOL);
         }
-        let known = [CODEX_SEARCH, CODEX_TOOL].contains(&kind) || CODEX_HARMLESS.contains(&kind);
-        if !self.told && !known {
-            self.told = true;
+        if !known && self.unknown_step == UnknownStep::Log {
+            self.unknown_step = UnknownStep::Logged;
             tracing::info!("{}", unknown_step_line(self.request_id, "Codex"));
         }
         None
@@ -1673,7 +1688,10 @@ where
     F: FnMut(String) -> Result<(), String> + Send,
 {
     let work_dir = clis.found.codex_workdir.as_str();
-    let parser = CodexParser::new(clis.request_id, clis.search);
+    let mut parser = CodexParser::new(clis.request_id, clis.search);
+    if !refused.is_empty() {
+        parser.unknown_step = UnknownStep::Stop;
+    }
     if clis.found.codex == CliMode::Wsl {
         let codex = codex_wsl_script(work_dir, refused, clis.search);
         return run_in_wsl(&codex, image, files_dir, run, on_chunk, parser).await;
@@ -4013,6 +4031,31 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
         }
     }
 
+    /// With every switch in place a step of a new kind is only logged. With one
+    /// left out it may be what the switch held back, so it ends the request.
+    #[tokio::test]
+    async fn a_new_step_ends_the_request_once_a_switch_is_missing() {
+        for mode in BOTH_MODES {
+            let codex = Picky {
+                refuses: Vec::new(),
+                first: Some(r#"{"type":"item.started","item":{"type":"invented_kind"}}"#),
+            };
+            let run = PickyRun::new("new-step", mode, &codex);
+            let (result, shown) = run.ask().await;
+            assert_eq!((result, shown.trim()), (Ok(()), "Go north."), "{mode:?}");
+
+            assert!(run.clis.refused.add("features.hooks"));
+            let (result, shown) = run.ask().await;
+            let error = "Stopped: Codex used a tool this version of Sage does not know. \
+                         An update of Sage or another provider helps.";
+            assert_eq!(
+                (result, shown.trim()),
+                (Err(error.to_owned()), ""),
+                "{mode:?}"
+            );
+        }
+    }
+
     /// A refusal that is not of a switch, or that comes after output, even an
     /// event without text, is the error the user sees; Codex is not started
     /// again and forgets nothing.
@@ -5081,7 +5124,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
             for event in ["item.started", "item.completed"] {
                 assert_eq!(parser.line(&codex_tool(event, tool)), None, "{tool}");
             }
-            assert!(!parser.told, "{tool} was logged as unknown");
+            assert_eq!(parser.unknown_step, UnknownStep::Log, "{tool}");
             assert_eq!(parser.line(&codex_message("Go north.")), None);
             let answer = Parsed::Text("Go north.".to_owned());
             assert_eq!(parser.line(CODEX_DONE), Some(answer), "{tool}");
@@ -5115,7 +5158,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
             for line in lines {
                 assert_eq!(parser.line(line), None, "{line}");
             }
-            assert!(!parser.told, "a step was logged as unknown");
+            assert_eq!(parser.unknown_step, UnknownStep::Log);
             let answer = Parsed::Text("Go north.".to_owned());
             assert_eq!(parser.line(CODEX_DONE), Some(answer));
             assert_eq!(parser.end(true), None);
