@@ -11,6 +11,7 @@
     "scripts/hygiene-scan.ts!",
     "scripts/licence-list.selftest.ts!",
     "scripts/licence-list.ts!",
+    "scripts/make-icons.ts!",
     "scripts/npm-audit.selftest.ts!",
     "scripts/npm-audit.ts!",
     "scripts/osv-scan.selftest.ts!",

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The app icon below 48 pixels: icon.svg with a larger, brighter eye and without the details that blur.
+       At 16 pixels one pixel is 32 units: the upper lid fills one row and the pupil is two by two. -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#10233f"/><stop offset="1" stop-color="#050a14"/></linearGradient>
+    <linearGradient id="lid" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a5f7ff"/><stop offset=".5" stop-color="#3fd6fb"/><stop offset="1" stop-color="#3a8bff"/></linearGradient>
+    <radialGradient id="iris"><stop offset="0" stop-color="#d8fdff"/><stop offset=".55" stop-color="#6fe9ff"/><stop offset="1" stop-color="#1f7ff2"/></radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#ground)"/>
+  <path d="M 256 40 C 396 76 470 206 470 338 C 470 396 452 440 424 474 L 88 474 C 60 440 42 396 42 338 C 42 206 116 76 256 40 Z" fill="#123a70" stroke="#1f6fd6" stroke-width="22" stroke-linejoin="round"/>
+  <path d="M 72 320 C 152 171 360 171 440 320 C 360 469 152 469 72 320 Z" fill="#040b16" stroke="url(#lid)" stroke-width="32" stroke-linejoin="round"/>
+  <circle cx="256" cy="320" r="86" fill="url(#iris)"/>
+  <circle cx="256" cy="320" r="44" fill="#04101f"/>
+</svg>
