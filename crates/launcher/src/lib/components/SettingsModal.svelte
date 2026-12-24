@@ -16,7 +16,7 @@
 
   let { open = $bindable(false) }: { open: boolean } = $props();
 
-  const VERSION = 'v2.2.2'; // keep in sync with tauri.conf.json "version"
+  const VERSION = 'v3.0.0'; // keep in sync with tauri.conf.json "version"
   const KEY_URL = 'https://aistudio.google.com/apikey';
   const GEMINI_TERMS_URL = 'https://aistudio.google.com/docs/terms';
   // Gemini models offered by name; anything else is entered as Custom.
