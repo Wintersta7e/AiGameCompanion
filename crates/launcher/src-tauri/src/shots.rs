@@ -1303,62 +1303,61 @@ mod tests {
 
     const TARGET: (i64, u32) = (42, 7);
 
-    /// Sends on its channel when dropped: the hotkey's main-thread step has
-    /// run once the `shown` closure holding it is gone, called or not.
-    struct DropSignal(std::sync::mpsc::Sender<()>);
+    /// Closes the mock app's only window when dropped, which ends its event
+    /// loop: the hotkey's main-thread step has run once the `shown` closure
+    /// holding this is gone, called or not.
+    struct EndLoop(tauri::WebviewWindow<tauri::test::MockRuntime>);
 
-    impl Drop for DropSignal {
+    impl Drop for EndLoop {
         fn drop(&mut self) {
-            crate::util::log_if_err("signal the drop", self.0.send(()));
+            crate::util::log_if_err("end the event loop", self.0.destroy());
         }
     }
 
+    /// The app hides the overlay on the main thread, where the hotkey's last
+    /// step runs too, so a hide falls before or after that step and never
+    /// inside it. The test therefore needs an event loop: without one the mock
+    /// app runs the step on a worker thread, beside the hide.
     #[test]
     fn hotkey_take_ended_by_a_hide_is_not_shown() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use tauri::{Listener, Manager};
+        use tauri::{Listener, Manager, RunEvent};
 
         let app = tauri::test::mock_app();
         app.manage(ShotStore::default());
-        let reports = Arc::new(AtomicUsize::new(0));
+        let window = tauri::WebviewWindowBuilder::new(&app, "loop", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        let [shown, reports] = [(); 2].map(|()| Arc::new(AtomicUsize::new(0)));
         let counted = Arc::clone(&reports);
         app.listen_any("shot-held", move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
         });
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let (shown_tx, shown_rx) = std::sync::mpsc::channel();
-        let signal = DropSignal(done_tx);
-        super::take_for_hotkey(app.handle().clone(), ShotSlot::Chat, TARGET, None, {
-            move |app, number| {
-                let _alive = &signal;
-                let epoch = app.state::<ShotStore>().held.lock().epoch;
-                crate::util::log_if_err("report the shot", shown_tx.send((number, epoch)));
-                true
+        let calls = Arc::clone(&shown);
+        let mut end = Some(EndLoop(window));
+        // Ends when `end` is dropped. The mock loop rests for a second before
+        // it sees that, so a report sent by mistake is still counted.
+        app.run_return(move |app, event| {
+            if !matches!(event, RunEvent::Ready) {
+                return;
             }
+            let (end, calls) = (end.take(), Arc::clone(&calls));
+            super::take_for_hotkey(app.clone(), ShotSlot::Chat, TARGET, None, move |_, _| {
+                let _until_shown = &end;
+                calls.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            // What hiding the overlay does first, while the grab still runs.
+            app.state::<ShotStore>().clear();
         });
-        // What hiding the overlay does first, while the grab still runs.
-        app.state::<ShotStore>().clear();
-        done_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the hotkey's main-thread step ran");
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let shown: Vec<(u64, u64)> = shown_rx.try_iter().collect();
-        println!(
-            "shown calls {shown:?}; shot-held reports {}",
-            reports.load(Ordering::SeqCst)
+        let counts = [&shown, &reports].map(|count| count.load(Ordering::SeqCst));
+        println!("[shown calls, shot-held reports]: {counts:?}");
+        assert_eq!(
+            counts,
+            [0, 0],
+            "a take the hide ended was shown or reported"
         );
-        assert!(
-            !shown.iter().any(|(_, epoch)| *epoch > 0),
-            "a take the hide ended showed the overlay"
-        );
-        if shown.is_empty() {
-            assert_eq!(
-                reports.load(Ordering::SeqCst),
-                0,
-                "a dropped take reports nothing"
-            );
-        }
     }
 
     /// A prepared image whose bytes are all `fill`.
