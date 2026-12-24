@@ -18,7 +18,7 @@
     {#if scanning}
       <div role="status">
         <h1>Looking for your games</h1>
-        <p>Sage is reading your Steam library.</p>
+        <p>Sage looks for games from Steam and Epic.</p>
       </div>
     {:else if error}
       <div role="alert">
@@ -30,8 +30,8 @@
       <div role="status">
         <h1>No games found yet</h1>
         <p>
-          Sage finds your installed Steam games. Any other game can be linked while it runs: open
-          Sage over it{sageHotkeyWorks() ? ' with Ctrl+Shift+G' : ''}.
+          Sage finds your installed Steam and Epic games. Any other game can be linked while it
+          runs: open Sage over it{sageHotkeyWorks() ? ' with Ctrl+Shift+G' : ''}.
         </p>
       </div>
       {@render scan('Scan for games')}

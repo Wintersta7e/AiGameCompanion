@@ -49,8 +49,8 @@ pub(crate) struct GameInfo {
     /// file stem. Empty when the exe path could not be read. One input to the
     /// identity block a linked request carries.
     pub(crate) name: String,
-    /// Whether requests may use this window: a library game, or a window the
-    /// user linked this session.
+    /// Whether requests may use this window: a library game not known from a
+    /// shared file only, or a window the user linked this session.
     pub(crate) linked: bool,
     /// What a linked request may say about the game; never sent to the page.
     #[serde(skip)]
@@ -450,9 +450,10 @@ struct Classification {
 /// Name the detected window, decide whether requests may use it and what they
 /// may say about it: a library game is linked, named by the library and
 /// identified by its id and Steam app id; any other window is named by its exe
-/// stem, identified as a program and linked only if the user linked this
-/// (pid, exe) this session. A window whose exe path could not be read is never
-/// linked and has no identity and no key.
+/// stem and identified as a program. Such a window, and a library game only a
+/// file other accounts may write knows of, is linked only if the user linked
+/// this (pid, exe) this session. A window whose exe path could not be read is
+/// never linked and has no identity and no key.
 fn classify(
     exe: &str,
     pid: u32,
@@ -467,11 +468,12 @@ fn classify(
             game_key: String::new(),
         };
     }
+    let by_user = user_linked.contains(&(pid, exe.to_owned()));
     let exe_key = || format!("exe:{}", normalize_path(exe));
     if let Some(game) = library_match(exe, games) {
         return Classification {
             name: identity_text(&game.name),
-            linked: true,
+            linked: by_user || !game.from_shared_file,
             identity: Identity::Library {
                 game_id: game.id.clone(),
                 steam_app_id: steam_app_id(game),
@@ -485,7 +487,7 @@ fn classify(
     }
     Classification {
         name: identity_text(&exe_stem(exe)),
-        linked: user_linked.contains(&(pid, exe.to_owned())),
+        linked: by_user,
         identity: Identity::Program { product_name: None },
         game_key: exe_key(),
     }
@@ -610,13 +612,22 @@ pub(crate) fn identity_text(s: &str) -> String {
 
 /// The library game `exe` belongs to: its `exe_path` equals `exe`, or `exe`
 /// lies under its `install_dir`. An `exe_path` match wins; of several matching
-/// directories the longest wins.
+/// directories the longest wins. A game only a file other accounts may write
+/// knows of counts when no other matches, however well it fits: such a file
+/// must not take a program away from a trusted game.
 fn library_match<'a>(exe: &str, games: &'a [Game]) -> Option<&'a Game> {
     let exe = normalize_path(exe);
     if exe.is_empty() {
         return None;
     }
-    let by_exe = games.iter().find(|game| {
+    let (shared, trusted): (Vec<&Game>, Vec<&Game>) =
+        games.iter().partition(|game| game.from_shared_file);
+    best_match(&exe, &trusted).or_else(|| best_match(&exe, &shared))
+}
+
+/// `library_match` among `games`, for a normalised `exe`.
+fn best_match<'a>(exe: &str, games: &[&'a Game]) -> Option<&'a Game> {
+    let by_exe = games.iter().copied().find(|game| {
         game.exe_path
             .as_deref()
             .is_some_and(|path| normalize_path(path) == exe)
@@ -626,21 +637,26 @@ fn library_match<'a>(exe: &str, games: &'a [Game]) -> Option<&'a Game> {
     }
     games
         .iter()
+        .copied()
         .filter_map(|game| {
             let dir = normalize_path(game.install_dir.as_deref()?);
-            let under = is_matchable_dir(&dir)
-                && exe
-                    .strip_prefix(dir.as_str())
-                    .is_some_and(|rest| rest.starts_with('\\'));
-            under.then_some((dir.len(), game))
+            is_below(exe, &dir).then_some((dir.len(), game))
         })
         .max_by_key(|&(len, _)| len)
         .map(|(_, game)| game)
 }
 
+/// Whether the program `exe` lies below a game's folder `dir`, both normalised.
+pub(crate) fn is_below(exe: &str, dir: &str) -> bool {
+    is_matchable_dir(dir)
+        && exe
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
 /// The form paths are compared in: lower-cased, `/` read as `\`, trailing
 /// separators removed.
-fn normalize_path(path: &str) -> String {
+pub(crate) fn normalize_path(path: &str) -> String {
     path.to_lowercase()
         .replace('/', "\\")
         .trim_end_matches('\\')
@@ -657,7 +673,7 @@ fn is_matchable_dir(dir: &str) -> bool {
 }
 
 /// The exe's file name with a trailing `.exe` removed, case-insensitively.
-fn exe_stem(exe: &str) -> String {
+pub(crate) fn exe_stem(exe: &str) -> String {
     let file = exe.rsplit(['\\', '/']).next().unwrap_or_default();
     let stem = file
         .len()
@@ -670,6 +686,9 @@ fn exe_stem(exe: &str) -> String {
         .unwrap_or(file);
     stem.to_owned()
 }
+
+#[cfg(windows)]
+pub(crate) use imp::exe_path;
 
 #[cfg(windows)]
 fn foreground_game(self_pid: u32) -> Option<GameInfo> {
@@ -884,7 +903,8 @@ mod imp {
         })
     }
 
-    fn exe_path(pid: u32) -> Option<String> {
+    /// The full path of the program the process `pid` runs, when Windows tells.
+    pub(crate) fn exe_path(pid: u32) -> Option<String> {
         // SAFETY: OpenProcess returns a handle we own and close below; the
         // buffer and length live for the whole call.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
@@ -1317,6 +1337,92 @@ mod tests {
             classify(r"C:\Games\Foo\foo.exe", 7, &reversed, &nothing_linked).name,
             "RealName"
         );
+    }
+
+    /// A file that other accounts may write names the game but does not speak
+    /// for the user: none of its programs is linked before the user links it.
+    #[test]
+    fn a_game_from_a_shared_file_waits_for_the_user() {
+        let named_by = |from_shared_file: bool| {
+            [Game {
+                id: "epic_a".to_owned(),
+                source: GameSource::Epic,
+                from_shared_file,
+                ..game("Foo", r"C:\Games\Foo", Some(r"C:\Games\Foo\Start.exe"))
+            }]
+        };
+        let expected = |linked: bool| Classification {
+            name: "Foo".to_owned(),
+            linked,
+            identity: Identity::Library {
+                game_id: "epic_a".to_owned(),
+                steam_app_id: None,
+            },
+            game_key: "library:epic_a".to_owned(),
+        };
+        let nothing_linked = HashSet::new();
+        for exe in [r"C:\Games\Foo\Start.exe", r"C:\Games\Foo\Bin\Other.exe"] {
+            let by_user = HashSet::from([(7, exe.to_owned())]);
+            for (from_shared_file, pid, user_linked, linked) in [
+                (true, 7, &nothing_linked, false),
+                (true, 7, &by_user, true),
+                (true, 8, &by_user, false),
+                (false, 7, &nothing_linked, true),
+            ] {
+                assert_eq!(
+                    classify(exe, pid, &named_by(from_shared_file), user_linked),
+                    expected(linked),
+                    "{exe}, pid {pid}, from a shared file: {from_shared_file}"
+                );
+            }
+        }
+    }
+
+    /// An entry other accounts may have written names the very program of a
+    /// trusted game, or a folder closer to it: the trusted game keeps its name,
+    /// its link and its chat, wherever the entry stands in the library.
+    #[test]
+    fn a_trusted_game_goes_before_one_from_a_shared_file() {
+        let shared = |dir: &str, exe_path: Option<&str>| Game {
+            id: "epic_a".to_owned(),
+            source: GameSource::Epic,
+            from_shared_file: true,
+            ..game("Planted", dir, exe_path)
+        };
+        let nothing_linked = HashSet::new();
+        let exe = r"C:\Games\Foo\bin\foo.exe";
+        let by_folder = steam_game("steam_1", "1");
+        let by_program = Game {
+            exe_path: Some(exe.to_owned()),
+            ..by_folder.clone()
+        };
+        for (label, planted) in [
+            ("same program", shared(r"D:\Other", Some(exe))),
+            ("deeper folder", shared(r"C:\Games\Foo\bin", None)),
+            ("same folder", shared(r"C:\Games\Foo", None)),
+        ] {
+            for own in [&by_folder, &by_program] {
+                for games in [
+                    [own.clone(), planted.clone()],
+                    [planted.clone(), own.clone()],
+                ] {
+                    let found = classify(exe, 7, &games, &nothing_linked);
+                    let first = &games[0].name;
+                    assert_eq!(found.name, "Real Name", "{label}, {first} first");
+                    assert!(found.linked, "{label}, {first} first");
+                    assert_eq!(found.game_key, "library:steam_1", "{label}, {first} first");
+                }
+            }
+
+            let elsewhere = Game {
+                install_dir: Some(r"C:\Games\Bar".to_owned()),
+                ..by_folder.clone()
+            };
+            let found = classify(exe, 7, &[elsewhere, planted], &nothing_linked);
+            assert_eq!(found.name, "Planted", "{label}, no trusted game matches");
+            assert!(!found.linked, "{label}, no trusted game matches");
+            assert_eq!(found.game_key, "library:epic_a", "{label}");
+        }
     }
 
     /// `classify_cases`' Steam rows: only a non-zero `u32` in plain digits is an
@@ -1778,9 +1884,7 @@ mod tests {
         assert_eq!(held, None, "a refused position changed memory");
 
         let absent = path("writable");
-        if absent.exists() {
-            std::fs::remove_file(&absent).unwrap();
-        }
+        drop(std::fs::remove_file(&absent));
         let state = AppState::load(absent.clone());
         let recorded = record_placement(&state, record.clone());
         let held = state.launcher.lock().overlay_placement.clone();

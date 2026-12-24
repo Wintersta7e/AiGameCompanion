@@ -1,4 +1,4 @@
-<!-- Why the launch failed or the log did not open, under the buttons that caused it. -->
+<!-- Why the launch failed, came to nothing, or the log did not open, under the buttons that caused it. -->
 <script lang="ts">
   import { getGameView } from '../stores/game-view.svelte';
 

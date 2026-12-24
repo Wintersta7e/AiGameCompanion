@@ -73,6 +73,26 @@ void test('games store: a finished game reads its new play time', async () => {
   assert.equal(store.getError(), null);
 });
 
+void test('games store: a game that never appeared is known until it is launched again or runs', async () => {
+  backend.library = () => [game('g1'), game('g2')];
+  backend.launchReply = Promise.resolve('launching');
+  const never = async () => {
+    await emitEvent('game-never-appeared', 'g1');
+    await emitEvent('game-finished', 'g1');
+    return store.hasNeverAppeared('g1');
+  };
+  assert.equal(store.hasNeverAppeared('g1'), false);
+  assert.equal(await never(), true, 'the end of the launch took it away');
+  assert.equal(store.getGameStatus('g1'), 'idle');
+  assert.equal(store.hasNeverAppeared('g2'), false);
+  await store.launchGame('g1');
+  assert.equal(store.hasNeverAppeared('g1'), false);
+  assert.equal(await never(), true);
+  await emitEvent('game-linked', 'g1');
+  assert.equal(store.hasNeverAppeared('g1'), false);
+  await emitEvent('game-finished', 'g1');
+});
+
 const finish = () => emitEvent('game-finished', 'g4');
 const failing = () => Promise.reject(new Error('the disk is asleep'));
 

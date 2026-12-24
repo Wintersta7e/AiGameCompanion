@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::discovery;
-use crate::discovery::steam::ScanOutcome;
+use crate::discovery::ScanOutcome;
 use crate::models::{Game, GameSource};
 use crate::state::AppState;
 
@@ -20,26 +20,31 @@ pub(crate) fn get_games(state: State<'_, AppState>) -> Vec<Game> {
     launcher.games.clone()
 }
 
-/// Fold a Steam scan result into the stored library, always carrying
+/// Fold the scans of one run into the stored library, always carrying
 /// `play_time`, `last_played` and the fields this build does not know across.
 ///
-/// The scan speaks only for Steam games, so entries from any other source are
-/// always kept. For Steam games a COMPLETE scan is authoritative: entries it
-/// omits really are uninstalled. A PARTIAL scan is not -- Steam was
-/// unreachable, or a library on an unmounted drive failed to read -- so stored
-/// Steam games it does not mention are kept. Dropping either kind permanently
-/// erases its playtime, unattended, because `scan_on_startup` defaults to true.
-fn merge_scan(existing: &[Game], outcome: ScanOutcome) -> Vec<Game> {
-    let ScanOutcome {
-        mut games,
-        complete,
-    } = outcome;
-
-    for new_game in &mut games {
-        if let Some(prev) = existing.iter().find(|g| g.id == new_game.id) {
-            new_game.last_played.clone_from(&prev.last_played);
-            new_game.play_time_minutes = prev.play_time_minutes;
-            new_game.unknown.clone_from(&prev.unknown);
+/// A scan speaks only for its own source, so games of a source without a scan
+/// are always kept, and one it does not list goes only when the scan says so
+/// (`ScanOutcome::takes_out`). Dropping any other permanently erases its
+/// playtime, unattended, because `scan_on_startup` defaults to true.
+fn merge_scan(existing: &[Game], mut outcomes: Vec<ScanOutcome>) -> Vec<Game> {
+    let mut games: Vec<Game> = Vec::new();
+    for outcome in &mut outcomes {
+        for mut new_game in std::mem::take(&mut outcome.games) {
+            if let Some(prev) = existing.iter().find(|g| g.id == new_game.id) {
+                new_game.last_played.clone_from(&prev.last_played);
+                new_game.play_time_minutes = prev.play_time_minutes;
+                new_game.unknown.clone_from(&prev.unknown);
+                // What only a file other accounts may write said about a game
+                // is not kept for one the user's own log lists.
+                let is_as_trusted = !prev.from_shared_file || new_game.from_shared_file;
+                if is_as_trusted && outcome.undescribed.contains(&prev.id) {
+                    new_game.name.clone_from(&prev.name);
+                    new_game.cover_art_path.clone_from(&prev.cover_art_path);
+                    new_game.source_id.clone_from(&prev.source_id);
+                }
+            }
+            games.push(new_game);
         }
     }
 
@@ -47,50 +52,86 @@ fn merge_scan(existing: &[Game], outcome: ScanOutcome) -> Vec<Game> {
     let mut kept: Vec<Game> = existing
         .iter()
         .filter(|g| !scanned.contains(g.id.as_str()))
-        .filter(|g| g.source != GameSource::Steam || !complete)
+        .filter(|g| !outcomes.iter().any(|outcome| outcome.takes_out(g)))
         .cloned()
         .collect();
-    let unreached = kept
-        .iter()
-        .filter(|g| g.source == GameSource::Steam)
-        .count();
-    if unreached > 0 {
-        tracing::warn!(
-            "Partial Steam scan -- keeping {unreached} stored game(s) the scan did not reach"
-        );
+    for outcome in &outcomes {
+        let unreached = kept.iter().filter(|g| g.source == outcome.source).count();
+        if unreached > 0 {
+            let source = String::from(outcome.source.clone());
+            tracing::warn!("Keeping {unreached} stored {source} game(s) the scan did not reach");
+        }
     }
-    if !kept.is_empty() {
-        games.append(&mut kept);
-        games.sort_by_key(|g| g.name.to_lowercase());
-    }
-
+    games.append(&mut kept);
+    games.sort_by_key(|g| g.name.to_lowercase());
     games
 }
 
+/// One source's scan and the name it has in the log.
+type Scan = (&'static str, Box<dyn FnOnce() -> ScanOutcome + Send>);
+
 #[tauri::command]
 pub(crate) async fn scan_games(app: tauri::AppHandle) -> Result<Vec<Game>, String> {
-    tracing::info!("scan_games: starting Steam discovery");
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let result = discovery::steam::discover_steam_games();
-        if tx.send(result).is_err() {
-            tracing::warn!("Steam scan finished after the caller went away");
+    let mut scans: Vec<Scan> = vec![("Steam", Box::new(discovery::steam::discover_steam_games))];
+    match app.path().local_data_dir() {
+        Ok(local_data) => {
+            let program_data = std::env::var_os("ProgramData")
+                .map_or_else(|| r"C:\ProgramData".into(), std::path::PathBuf::from);
+            let folders = discovery::epic::Folders::below(&local_data, &program_data);
+            let stored = app.state::<AppState>().launcher.lock().games.clone();
+            scans.push((
+                "Epic",
+                Box::new(move || discovery::epic::discover_epic_games(&folders, &stored)),
+            ));
         }
-    });
-    let outcome = rx.await.map_err(|e| format!("Scan task failed: {e}"))?;
-    tracing::info!(
-        "scan_games: found {} games (complete: {})",
-        outcome.games.len(),
-        outcome.complete
-    );
-    Ok(store_scan(&app, outcome))
+        Err(e) => tracing::warn!("Epic's games are not looked for: {e}"),
+    }
+    Ok(store_scan(&app, run_scans(scans).await?))
 }
 
-/// Fold `outcome` into the library and save it; the games the page shows.
-fn store_scan<R: tauri::Runtime>(app: &tauri::AppHandle<R>, outcome: ScanOutcome) -> Vec<Game> {
+/// Run `scans` side by side, each on a thread of its own. One that fails is
+/// left out, so its stored games stay and the others' results still count.
+async fn run_scans(scans: Vec<Scan>) -> Result<Vec<ScanOutcome>, String> {
+    let running: Vec<_> = scans
+        .into_iter()
+        .map(|(source, scan)| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                if tx.send(scan()).is_err() {
+                    tracing::warn!("{source} scan finished after the caller went away");
+                }
+            });
+            (source, rx)
+        })
+        .collect();
+    let mut outcomes = Vec::new();
+    let mut failure = None;
+    for (source, rx) in running {
+        match rx.await {
+            Ok(outcome) => {
+                tracing::info!("scan_games: {source}: {} games", outcome.games.len());
+                outcomes.push(outcome);
+            }
+            Err(e) => {
+                tracing::error!("{source} scan failed: {e}");
+                failure = Some(format!("Scan task failed: {e}"));
+            }
+        }
+    }
+    match failure {
+        Some(failure) if outcomes.is_empty() => Err(failure),
+        _ => Ok(outcomes),
+    }
+}
+
+/// Fold `outcomes` into the library and save it; the games the page shows.
+fn store_scan<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    outcomes: Vec<ScanOutcome>,
+) -> Vec<Game> {
     let state = app.state::<AppState>();
     let mut launcher = state.launcher.lock();
-    launcher.games = merge_scan(&launcher.games, outcome);
+    launcher.games = merge_scan(&launcher.games, outcomes);
     let games = launcher.games.clone();
     drop(launcher);
     state.save_or_notify(app, "The scanned library");
@@ -148,8 +189,15 @@ fn do_launch<R: tauri::Runtime>(
         } else {
             return Err(format!("Invalid source_id: {source_id}"));
         }
+    } else if game.source == GameSource::Epic {
+        let is_registered = crate::process_watch::is_scheme_registered;
+        start_epic_game(&game, is_registered, |link| {
+            app.opener()
+                .open_url(link, None::<&str>)
+                .map_err(|e| format!("Failed to launch: {e}"))
+        })?;
     } else {
-        // For non-Steam games, launch via exe_path directly
+        // For any other game, launch via exe_path directly
         let exe_path = stored_exe(&game)?;
         app.opener()
             .open_path(exe_path, None::<&str>)
@@ -160,7 +208,40 @@ fn do_launch<R: tauri::Runtime>(
     Ok(())
 }
 
-/// The executable a game from outside Steam is launched by, or why it cannot
+/// Have Epic's launcher start `game`, by its link and nothing else: the program
+/// Epic lists comes from a file other accounts of the PC may be able to write.
+fn start_epic_game(
+    game: &Game,
+    is_registered: impl FnOnce(&str) -> bool,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let link = epic_link(game)?;
+    if !is_registered(EPIC_SCHEME) {
+        return Err(format!(
+            "Epic is not set up on this PC, so {} cannot be started from here.",
+            game.name
+        ));
+    }
+    open(&link)
+}
+
+/// The scheme of the links Epic's launcher opens.
+const EPIC_SCHEME: &str = "com.epicgames.launcher";
+
+/// The link that starts `game`. The stored id is checked again, because the
+/// library is a file too.
+fn epic_link(game: &Game) -> Result<String, String> {
+    let id = game.source_id.as_deref().unwrap_or_default();
+    let parts: Vec<&str> = id.split(':').collect();
+    match parts.as_slice() {
+        [namespace, item, app] if parts.iter().all(|part| discovery::epic::is_id_part(part)) => Ok(
+            format!("{EPIC_SCHEME}://apps/{namespace}%3A{item}%3A{app}?action=launch&silent=true"),
+        ),
+        _ => Err(format!("The stored Epic id of {} is not valid", game.name)),
+    }
+}
+
+/// The executable a game of no store is launched by, or why it cannot
 /// be: the file must exist and be an `.exe`.
 fn stored_exe(game: &Game) -> Result<&str, String> {
     let exe_path = game
@@ -194,6 +275,18 @@ fn after_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, game: &Game, token:
     if game.source == GameSource::Steam {
         let app_id = game.source_id.clone().unwrap_or_default();
         crate::process_watch::spawn_steam_watch(app.clone(), game_id.to_owned(), app_id, token);
+    } else if game.source == GameSource::Epic
+        && let Some(dir) = &game.install_dir
+    {
+        // The program Epic lists may only start the game, so its folder counts.
+        let listed = game.exe_path.as_deref().unwrap_or_default();
+        crate::process_watch::spawn_folder_watch(
+            app.clone(),
+            game_id.to_owned(),
+            dir,
+            listed,
+            token,
+        );
     } else {
         // Non-Steam: watch by executable name, resolving it on demand if needed.
         let mut exe_name = game.exe_name.clone();
@@ -266,8 +359,25 @@ pub(crate) fn open_game_logs(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScanOutcome, merge_scan};
+    use std::collections::BTreeSet;
+
+    use super::{merge_scan, run_scans};
+    use crate::discovery::{Removes, ScanOutcome};
     use crate::models::{Game, GameSource};
+
+    /// A Steam scan that found `games`, having read every library or not.
+    pub(super) fn steam_scan(games: Vec<Game>, complete: bool) -> ScanOutcome {
+        if complete {
+            ScanOutcome {
+                source: GameSource::Steam,
+                games,
+                removes: Removes::Unlisted,
+                undescribed: BTreeSet::new(),
+            }
+        } else {
+            ScanOutcome::partial(GameSource::Steam, games)
+        }
+    }
 
     fn game(id: &str, name: &str, minutes: u64) -> Game {
         Game {
@@ -285,10 +395,7 @@ mod tests {
         let stored = vec![game("steam_1", "One", 300)];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: true,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], true)],
         );
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].play_time_minutes, 300);
@@ -300,10 +407,7 @@ mod tests {
         let stored = vec![game("steam_1", "One", 300), game("steam_2", "Two", 50)];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: true,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], true)],
         );
         assert_eq!(merged.len(), 1, "a complete scan is authoritative");
         assert_eq!(merged[0].id, "steam_1");
@@ -325,15 +429,172 @@ mod tests {
         ];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: true,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], true)],
         );
         let ids: Vec<&str> = merged.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(ids, ["manual_1", "steam_1", "epic_1"], "sorted by name");
         let minutes: Vec<u64> = merged.iter().map(|g| g.play_time_minutes).collect();
         assert_eq!(minutes, [40, 300, 20]);
+    }
+
+    /// Each scan decides for its own source: one that saw everything takes out
+    /// what it omits there and nothing of the other, whichever comes first.
+    #[test]
+    fn per_source_a_complete_scan_removes_nothing_of_the_other() {
+        let stored = || {
+            let mut epic = game("epic_1", "Zeta", 20);
+            epic.source = GameSource::Epic;
+            vec![game("steam_1", "One", 300), epic]
+        };
+        let saw_all = |source: GameSource| ScanOutcome {
+            source,
+            games: Vec::new(),
+            removes: Removes::Unlisted,
+            undescribed: BTreeSet::new(),
+        };
+        let partial = |source: GameSource| ScanOutcome::partial(source, Vec::new());
+        for (label, scans, expected) in [
+            ("steam alone", vec![saw_all(GameSource::Steam)], "epic_1"),
+            ("epic alone", vec![saw_all(GameSource::Epic)], "steam_1"),
+            (
+                "steam whole, epic partial",
+                vec![saw_all(GameSource::Steam), partial(GameSource::Epic)],
+                "epic_1",
+            ),
+            (
+                "steam partial, epic whole",
+                vec![partial(GameSource::Steam), saw_all(GameSource::Epic)],
+                "steam_1",
+            ),
+        ] {
+            let merged = merge_scan(&stored(), scans);
+            let ids: Vec<&str> = merged.iter().map(|g| g.id.as_str()).collect();
+            assert_eq!(ids, [expected], "{label}");
+        }
+    }
+
+    /// What the scan could only guess never replaces what a better scan stored;
+    /// what it read itself does.
+    #[test]
+    fn kept_values_of_a_game_the_source_could_not_describe() {
+        let epic = |name: &str, cover: Option<&str>, app: &str, dir: &str| Game {
+            source: GameSource::Epic,
+            source_id: Some(format!("ns:1:{app}")),
+            cover_art_path: cover.map(str::to_owned),
+            install_dir: Some(dir.to_owned()),
+            ..game("epic_1", name, 0)
+        };
+        let stored = [Game {
+            play_time_minutes: 40,
+            ..epic("Title", Some("cover"), "App", "old")
+        }];
+        for (undescribed, name, cover, source_id) in [
+            (true, "Title", Some("cover"), "ns:1:App"),
+            (false, "Folder", None, "ns:1:Build"),
+        ] {
+            let mut scan =
+                ScanOutcome::partial(GameSource::Epic, vec![epic("Folder", None, "Build", "new")]);
+            if undescribed {
+                scan.undescribed.insert("epic_1".to_owned());
+            }
+            let merged = merge_scan(&stored, vec![scan]);
+            assert_eq!(merged.len(), 1);
+            assert_eq!(merged[0].name, name);
+            assert_eq!(merged[0].cover_art_path.as_deref(), cover);
+            assert_eq!(merged[0].source_id.as_deref(), Some(source_id));
+            assert_eq!(merged[0].install_dir.as_deref(), Some("new"));
+            assert_eq!(merged[0].play_time_minutes, 40);
+        }
+    }
+
+    /// A file other accounts may write named the game before the user's own log
+    /// did: its name, cover and start link must not become the log's. Only play
+    /// time, last played and unknown fields are the user's own either way.
+    #[test]
+    fn a_trusted_scan_keeps_no_description_from_a_shared_file() {
+        let epic = |text: &str, from_shared_file: bool| Game {
+            source: GameSource::Epic,
+            source_id: Some(format!("ns:1:{text}")),
+            cover_art_path: Some(text.to_owned()),
+            from_shared_file,
+            last_played: None,
+            ..game("epic_1", text, 0)
+        };
+        for (stored_shared, listed_shared, expected) in [
+            (true, false, "Listed"),
+            (true, true, "Stored"),
+            (false, true, "Stored"),
+            (false, false, "Stored"),
+        ] {
+            let mut stored = epic("Stored", stored_shared);
+            stored.play_time_minutes = 40;
+            stored.last_played = Some("2026-09-15".to_owned());
+            stored.unknown.insert("notes".to_owned(), "mine".into());
+            let mut scan =
+                ScanOutcome::partial(GameSource::Epic, vec![epic("Listed", listed_shared)]);
+            scan.undescribed.insert("epic_1".to_owned());
+
+            let merged = merge_scan(&[stored], vec![scan]);
+            let label = format!("stored shared {stored_shared}, listed shared {listed_shared}");
+            assert_eq!(merged.len(), 1, "{label}");
+            let found = &merged[0];
+            assert_eq!(found.name, expected, "{label}");
+            assert_eq!(found.cover_art_path.as_deref(), Some(expected), "{label}");
+            let source_id = format!("ns:1:{expected}");
+            assert_eq!(found.source_id, Some(source_id), "{label}");
+            assert_eq!(found.play_time_minutes, 40, "{label}");
+            assert_eq!(found.last_played.as_deref(), Some("2026-09-15"), "{label}");
+            assert_eq!(found.unknown["notes"], "mine", "{label}");
+        }
+    }
+
+    /// Who vouches for a game is what the latest scan that lists it says, in
+    /// both directions; one that does not list it changes nothing.
+    #[test]
+    fn a_scan_says_anew_who_vouches_for_a_game() {
+        let epic = |from_shared_file: bool| Game {
+            source: GameSource::Epic,
+            from_shared_file,
+            ..game("epic_1", "One", 40)
+        };
+        for (stored, listed, expected) in [
+            (true, Some(false), false),
+            (false, Some(true), true),
+            (true, None, true),
+            (false, None, false),
+        ] {
+            let found = listed.map(&epic).into_iter().collect();
+            let scan = ScanOutcome::partial(GameSource::Epic, found);
+            let merged = merge_scan(&[epic(stored)], vec![scan]);
+            assert_eq!(merged.len(), 1);
+            assert_eq!(
+                merged[0].from_shared_file, expected,
+                "stored {stored}, listed {listed:?}"
+            );
+        }
+    }
+
+    /// A scan that dies takes neither the other's games nor its own stored
+    /// ones with it; only when none is left does the page hear of a failure.
+    #[test]
+    fn per_source_a_failed_scan_leaves_the_other_result() {
+        let died = || -> ScanOutcome { panic!("a scan that dies") };
+        let outcomes = tauri::async_runtime::block_on(run_scans(vec![
+            ("one", Box::new(died)),
+            (
+                "two",
+                Box::new(|| steam_scan(vec![game("steam_1", "One", 0)], true)),
+            ),
+        ]))
+        .unwrap();
+        let mut epic = game("epic_1", "Zeta", 20);
+        epic.source = GameSource::Epic;
+        let merged = merge_scan(&[epic], outcomes);
+        let ids: Vec<&str> = merged.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["steam_1", "epic_1"], "sorted by name");
+
+        let none = tauri::async_runtime::block_on(run_scans(vec![("one", Box::new(died))]));
+        assert!(none.is_err_and(|e| e.starts_with("Scan task failed: ")));
     }
 
     /// The regression that matters: a library on an unavailable drive must not
@@ -343,10 +604,7 @@ mod tests {
         let stored = vec![game("steam_1", "One", 300), game("steam_2", "Two", 50)];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: false,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], false)],
         );
         assert_eq!(merged.len(), 2, "partial scan must not drop stored games");
         let two = merged.iter().find(|g| g.id == "steam_2").unwrap();
@@ -358,13 +616,7 @@ mod tests {
     #[test]
     fn empty_partial_scan_keeps_the_whole_library() {
         let stored = vec![game("steam_1", "One", 300), game("steam_2", "Two", 50)];
-        let merged = merge_scan(
-            &stored,
-            ScanOutcome {
-                games: Vec::new(),
-                complete: false,
-            },
-        );
+        let merged = merge_scan(&stored, vec![steam_scan(Vec::new(), false)]);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged.iter().map(|g| g.play_time_minutes).sum::<u64>(), 350);
     }
@@ -372,13 +624,7 @@ mod tests {
     #[test]
     fn empty_complete_scan_clears_the_library() {
         let stored = vec![game("steam_1", "One", 300)];
-        let merged = merge_scan(
-            &stored,
-            ScanOutcome {
-                games: Vec::new(),
-                complete: true,
-            },
-        );
+        let merged = merge_scan(&stored, vec![steam_scan(Vec::new(), true)]);
         assert!(merged.is_empty(), "a clean scan finding nothing is truth");
     }
 
@@ -417,7 +663,7 @@ mod tests {
             game("steam_10", "Ten", 300),
             game("steam_20", "Twenty", 5000),
         ];
-        let merged = merge_scan(&stored, outcome);
+        let merged = merge_scan(&stored, vec![outcome]);
         drop(std::fs::remove_dir_all(steam));
         merged
     }
@@ -463,7 +709,7 @@ mod tests {
             r#"[{"id":"steam_10","name":"Ten","source":"steam","source_id":"10","play_time_minutes":300,"notes":"my notes"}]"#,
         )
         .unwrap();
-        let merged = merge_scan(&stored, outcome);
+        let merged = merge_scan(&stored, vec![outcome]);
         let ten = merged.iter().find(|g| g.id == "steam_10").unwrap();
         let saved = serde_json::to_value(ten).unwrap();
         println!("after the scan: {saved}");
@@ -611,6 +857,28 @@ mod launch_refusal_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A library that names a bad id for an Epic game opens nothing, and the
+    /// game can be launched again.
+    #[test]
+    fn epic_start_of_a_damaged_id_can_be_tried_again() {
+        let dir = fresh_dir("epic");
+        let games = serde_json::json!([
+            { "id": "epic_a", "name": "One", "source": "epic", "source_id": "ns:a/../b:App" },
+            { "id": "epic_b", "name": "Two", "source": "epic" },
+        ]);
+        let app = library(&dir, &games);
+        for (id, name) in [("epic_a", "One"), ("epic_b", "Two")] {
+            let launched =
+                tauri::async_runtime::block_on(launch_game(id.to_owned(), app.handle().clone()));
+            assert_eq!(
+                launched,
+                Err(format!("The stored Epic id of {name} is not valid"))
+            );
+            assert!(app.state::<AppState>().active_sessions.lock().is_empty());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Windows does not care about the case of a file name, so neither may the
     /// check that a game's file is a program.
     #[test]
@@ -714,8 +982,146 @@ mod found_program_tests {
 }
 
 #[cfg(test)]
+mod epic_start_tests {
+    use super::{epic_link, start_epic_game};
+    use crate::models::{Game, GameSource};
+
+    fn epic_game(source_id: Option<&str>) -> Game {
+        Game {
+            name: "Foo".to_owned(),
+            source: GameSource::Epic,
+            source_id: source_id.map(str::to_owned),
+            exe_path: Some(r"C:\Games\Foo\Start.exe".to_owned()),
+            ..Game::default()
+        }
+    }
+
+    const LINK: &str =
+        "com.epicgames.launcher://apps/ns-1%3Aitem_2%3AApp.3?action=launch&silent=true";
+
+    /// Only ids that need no escaping, and exactly three of them, make a link.
+    #[test]
+    fn epic_link_takes_checked_parts_only() {
+        let link = epic_link(&epic_game(Some("ns-1:item_2:App.3")));
+        assert_eq!(link.as_deref(), Ok(LINK));
+
+        let refused = Err("The stored Epic id of Foo is not valid".to_owned());
+        assert_eq!(epic_link(&epic_game(None)), refused);
+        for id in ["", "ns", "ns:item", "ns:item:App:more", "::"] {
+            assert_eq!(epic_link(&epic_game(Some(id))), refused, "{id}");
+        }
+        let long = "a".repeat(101);
+        for bad in [
+            "",
+            "a\"b",
+            "a b",
+            "a%b",
+            "a/b",
+            "..",
+            "a?b",
+            "a&b",
+            long.as_str(),
+        ] {
+            for id in [
+                format!("{bad}:item:App"),
+                format!("ns:{bad}:App"),
+                format!("ns:item:{bad}"),
+            ] {
+                assert_eq!(epic_link(&epic_game(Some(&id))), refused, "{id}");
+            }
+        }
+    }
+
+    /// The link is the only way a game of Epic's is started. Where nothing
+    /// opens such links the user learns why, and nothing is opened.
+    #[test]
+    fn epic_start_opens_the_link_or_nothing() {
+        for (source_id, registered, opened, result) in [
+            ("ns-1:item_2:App.3", true, vec![LINK], Ok(())),
+            (
+                "ns-1:item_2:App.3",
+                false,
+                vec![],
+                Err("Epic is not set up on this PC, so Foo cannot be started from here."),
+            ),
+            (
+                "ns-1:item 2:App.3",
+                true,
+                vec![],
+                Err("The stored Epic id of Foo is not valid"),
+            ),
+        ] {
+            let mut seen = Vec::new();
+            let started = start_epic_game(
+                &epic_game(Some(source_id)),
+                |scheme| {
+                    assert_eq!(scheme, "com.epicgames.launcher");
+                    registered
+                },
+                |link| {
+                    seen.push(link.to_owned());
+                    Ok(())
+                },
+            );
+            assert_eq!(seen, opened, "{source_id}, registered: {registered}");
+            assert_eq!(started, result.map_err(str::to_owned));
+        }
+        let failed = start_epic_game(
+            &epic_game(Some("ns:item:App")),
+            |_| true,
+            |_| Err("Failed to launch: no".to_owned()),
+        );
+        assert_eq!(failed, Err("Failed to launch: no".to_owned()));
+    }
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+mod epic_watch_tests {
+    use std::time::Duration;
+
+    use tauri::{Listener as _, Manager as _};
+
+    use super::after_start;
+    use super::launch_refusal_tests::{fresh_dir, library};
+    use crate::process_watch::stand_in::StandIn;
+    use crate::state::AppState;
+
+    /// The program Epic lists is gone already; another one of the folder is
+    /// the game, and the page hears that it runs.
+    #[test]
+    fn an_epic_game_is_found_by_its_folder() {
+        let dir = fresh_dir("epic_watch");
+        let folder = dir.join("foo");
+        let mut playing = StandIn::start(&folder, "Play.exe", 60);
+        let games = serde_json::json!([{
+            "id": "epic_a", "name": "Foo", "source": "epic", "exe_name": "Start.exe",
+            "exe_path": folder.join("Start.exe"), "install_dir": folder,
+        }]);
+        let app = library(&dir, &games);
+        let (linked, heard) = std::sync::mpsc::channel();
+        app.listen_any("game-linked", move |event| {
+            drop(linked.send(event.payload().to_owned()));
+        });
+        let state = app.state::<AppState>();
+        let game = state.launcher.lock().games[0].clone();
+        let token = crate::process_watch::reserve(&state, "epic_a").unwrap();
+
+        after_start(app.handle(), &game, token);
+        let heard = heard.recv_timeout(Duration::from_secs(30));
+        // The watcher finds its launch gone and books nothing.
+        crate::process_watch::release(&state, "epic_a", token);
+        playing.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(heard.as_deref(), Ok(r#""epic_a""#));
+    }
+}
+
+#[cfg(test)]
 mod failed_save_tests {
-    use super::{ScanOutcome, record_launch, store_scan};
+    use super::tests::steam_scan;
+    use super::{record_launch, store_scan};
     use crate::state::tests::failing_saves;
     use std::time::Duration;
 
@@ -727,13 +1133,7 @@ mod failed_save_tests {
     fn a_failed_scan_save_reaches_the_page() {
         let saves = failing_saves("scan", ONE_GAME);
 
-        let games = store_scan(
-            saves.app.handle(),
-            ScanOutcome {
-                games: Vec::new(),
-                complete: true,
-            },
-        );
+        let games = store_scan(saves.app.handle(), vec![steam_scan(Vec::new(), true)]);
 
         assert_eq!(games.len(), 1, "a manual game is kept by every scan");
         let reported = saves.reported.recv_timeout(Duration::from_secs(5));

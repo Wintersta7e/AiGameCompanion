@@ -34,6 +34,15 @@ const empty = {
   last_played: null,
   play_time_minutes: 0,
 };
+const epic = {
+  ...full,
+  id: 'epic_i1',
+  name: 'Tidewater Station',
+  source: 'epic',
+  source_id: 'n:i1:a',
+  exe_name: 'tidewater.exe',
+  cover_art_path: 'http://localhost/tide.jpg' as string | null,
+};
 
 const AI = {
   gemini: true,
@@ -143,6 +152,14 @@ const ask = async (change: Partial<typeof backend>) => {
   await settle();
 };
 
+/** The event with what the backend sends right behind it: the end of the launch, which reloads the library. */
+const neverAppeared = async (id: string) => {
+  await emitEvent('game-never-appeared', id);
+  await emitEvent('game-finished', id);
+};
+const NEVER_APPEARED =
+  /did not start the game within ten minutes.*No play time was counted.*in the Epic launcher/u;
+
 /** These games, the first one selected, everything set up and nothing wrong. */
 const fresh = async (library: (typeof full)[] = [full, orbit, empty]) => {
   await ask({ ai: AI, failedHotkeys: [], launch: () => 'launching' });
@@ -159,9 +176,9 @@ const many = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ ...full, id: `n${i}`, name: `Invented ${i}` }));
 
 void test('LayoutCockpit states: a first scan, an empty library and a failed scan each say so', async () => {
-  assert.match(at('[role="status"]'), /Looking for your games/u);
+  assert.match(at('[role="status"]'), /Looking for your games.*from Steam and Epic/u);
   await scan(() => []);
-  assert.match(at('[role="status"]'), /No games found yet/u);
+  assert.match(at('[role="status"]'), /No games found yet.*installed Steam and Epic games/u);
   backend.scan = refuse('the folder is locked');
   await click(button('Scan for games'));
   assert.match(at('[role="alert"]'), /The scan did not work.*the folder is locked/u);
@@ -257,6 +274,28 @@ void test('LayoutCockpit states: launching, running and a launch that failed', a
   assert.equal(alerts().length, 1);
   assert.match(alerts()[0] ?? '', /the program is not there/u);
   assert.equal(button('Launch')?.disabled, false);
+});
+
+void test('LayoutCockpit states: a game Epic never started says so until it is launched again', async () => {
+  await fresh([epic, orbit]);
+  await click(button('Launch'));
+  await neverAppeared(epic.id);
+  assert.equal(alerts().length, 1);
+  assert.match(alerts()[0] ?? '', NEVER_APPEARED);
+  assert.equal(button('Launch')?.disabled, false);
+  await click(cover('Orbit Salvagers Nine'));
+  assert.deepEqual(alerts(), [], 'told with another game');
+  await click(cover('Tidewater Station'));
+  assert.equal(alerts().length, 1);
+  await click(button('Launch'));
+  assert.deepEqual(alerts(), []);
+});
+
+void test('LayoutCockpit details: an Epic game shows its cover, or its initial, and its source', async () => {
+  await fresh([epic, { ...epic, id: 'epic_i2', name: 'Umber Coast', cover_art_path: null }]);
+  assert.equal(value('Source'), 'Epic');
+  assert.equal(cover('Tidewater Station')?.querySelector('img')?.src, epic.cover_art_path);
+  assert.equal(squeeze(cover('Umber Coast')?.textContent), 'U');
 });
 
 void test('LayoutCockpit states: a log that does not open is told until another game is chosen', async () => {

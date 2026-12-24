@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use steamlocate::{Library, SteamDir};
 
+use super::{Removes, ScanOutcome};
 use crate::models::{Game, GameSource};
 
 /// Executable filename patterns to skip when auto-detecting the main game exe.
@@ -34,32 +35,23 @@ const SKIP_PATTERNS: &[&str] = &[
 /// Steam CDN base URL for app images.
 const STEAM_CDN: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
 
-/// Outcome of a Steam scan.
-///
-/// `complete` is the load-bearing part: a scan that could not reach Steam or
-/// could not read one of its libraries still returns a plausible-looking list,
-/// and callers must not treat that as an authoritative view of what is
-/// installed -- overwriting the stored library with it destroys playtime for
-/// every game on the drive that happened to be unavailable.
-pub(crate) struct ScanOutcome {
-    pub games: Vec<Game>,
-    pub complete: bool,
+/// Whether the lower-cased file name `stem` is one of the programs that come
+/// with a game and are not it: an installer, an updater, a crash reporter.
+pub(crate) fn is_helper_program(stem: &str) -> bool {
+    SKIP_PATTERNS.iter().any(|pattern| stem.contains(pattern))
 }
 
 /// Discover installed Steam games.
 ///
 /// Returns an alphabetically sorted list of games found across all Steam
-/// libraries, plus whether every library was read successfully.
+/// libraries. Only a scan that read every library takes out what it omits.
 /// Exe detection is deferred to launch time for speed.
 pub(crate) fn discover_steam_games() -> ScanOutcome {
     let steam_dir = match SteamDir::locate() {
         Ok(dir) => dir,
         Err(e) => {
             tracing::warn!("Failed to locate Steam: {e}");
-            return ScanOutcome {
-                games: Vec::new(),
-                complete: false,
-            };
+            return ScanOutcome::partial(GameSource::Steam, Vec::new());
         }
     };
 
@@ -73,10 +65,7 @@ pub(crate) fn scan_steam_dir(steam_dir: &SteamDir) -> ScanOutcome {
         Ok(iter) => iter,
         Err(e) => {
             tracing::warn!("Failed to read Steam libraries: {e}");
-            return ScanOutcome {
-                games: Vec::new(),
-                complete: false,
-            };
+            return ScanOutcome::partial(GameSource::Steam, Vec::new());
         }
     };
 
@@ -105,7 +94,16 @@ pub(crate) fn scan_steam_dir(steam_dir: &SteamDir) -> ScanOutcome {
         games.len()
     );
     games.sort_by_key(|g| g.name.to_lowercase());
-    ScanOutcome { games, complete }
+    if complete {
+        ScanOutcome {
+            source: GameSource::Steam,
+            games,
+            removes: Removes::Unlisted,
+            undescribed: std::collections::BTreeSet::new(),
+        }
+    } else {
+        ScanOutcome::partial(GameSource::Steam, games)
+    }
 }
 
 /// Add the games installed in `library` to `games`; whether every one of its
@@ -158,6 +156,7 @@ fn scan_library(library: &Library, games: &mut Vec<Game>) -> bool {
             cover_art_path,
             last_played: None,
             play_time_minutes: 0,
+            from_shared_file: false,
             unknown: crate::models::UnknownFields::new(),
         };
         // The same manifest in two libraries (a stale copy left after
@@ -241,11 +240,7 @@ fn collect_exes(dir: &Path, out: &mut Vec<(PathBuf, u64)>, depth: u32) {
                 .file_stem()
                 .map_or_default(|s| s.to_string_lossy().to_lowercase());
 
-            let is_skip = SKIP_PATTERNS
-                .iter()
-                .any(|pat| file_name_lower.contains(pat));
-
-            if !is_skip {
+            if !is_helper_program(&file_name_lower) {
                 let size = entry.metadata().map_or(0, |m| m.len());
                 out.push((path, size));
             }
@@ -258,7 +253,7 @@ mod tests {
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
 
-    use super::{resolve_game_exe, scan_steam_dir};
+    use super::{Removes, resolve_game_exe, scan_steam_dir};
 
     const MANIFEST_10: &str = "\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n\t\"installdir\"\t\t\"Ten\"\n\t\"name\"\t\t\"Ten\"\n}\n";
 
@@ -317,7 +312,7 @@ mod tests {
         println!("scanned: {found:?}");
         let installed = installed.to_string_lossy();
         assert_eq!(found, [("steam_10", Some(&*installed))]);
-        assert!(outcome.complete);
+        assert!(matches!(outcome.removes, Removes::Unlisted));
     }
 
     /// The stale copy may come second too: the installed one read first stays.
@@ -347,7 +342,10 @@ mod tests {
         let outcome = scan_steam_dir(&steamlocate::SteamDir::from_dir(&steam).unwrap());
         drop(std::fs::remove_dir_all(&root));
         assert!(outcome.games.is_empty(), "a nameless game was listed");
-        assert!(!outcome.complete, "the scan claims it saw every game");
+        assert!(
+            matches!(outcome.removes, Removes::Only(gone) if gone.is_empty()),
+            "the scan claims it saw every game"
+        );
     }
 
     fn write_file(path: &Path, size: usize) {

@@ -71,7 +71,9 @@ button turns this on or off.
 
 The panel works only with a window that is linked:
 
-- Games in your library are linked automatically.
+- Games in your library are linked automatically, with one exception: for a game
+  that only an older version of the Epic launcher has recorded, click **Link**
+  each time you start it.
 - For any other window, click **Link** in the panel. The link lasts for this
   session.
 
@@ -79,9 +81,10 @@ The panel works only with a window that is linked:
 
 ![The launcher with the list of games on the left and the details of the selected game](screenshots/launcher.png)
 
-The launcher finds your installed Steam games, starts them and records play
-time. It can stay in the system tray and start together with Windows. Its color
-comes from the cover of the selected game, and the panel uses the same color.
+The launcher finds your installed Steam and Epic games, starts them and records
+play time. It can stay in the system tray and start together with Windows. Its
+color comes from the cover of the selected game, and the panel uses the same
+color.
 
 There are three layouts. All of them show the same details of a game. Choose
 one under **Settings > Look**:
@@ -92,6 +95,28 @@ one under **Settings > Look**:
   a row below. **Show all** opens them as a grid.
 - **Cockpit** has the covers on the left, Sage in the middle and the details on
   the right. A ring around Sage shows the game's share of your total play time.
+
+### Epic games
+
+**This has not been tried with a real Epic game yet.** It was built from the
+files the Epic launcher keeps and tested with made-up games. If something does
+not work, please open an
+[issue](https://github.com/Wintersta7e/AiGameCompanion/issues).
+
+- **Finding games.** The app reads the Epic launcher's list of installed games
+  (`installations.jsonl`), its catalog with names and cover addresses
+  (`catalog-cache.json`) and the `.item` files of older versions. It also checks
+  whether a game's folder and program are still there. It changes none of these
+  files and never opens Epic's sign-in or account files.
+- **Starting a game.** The app asks the Epic launcher to start it, so the Epic
+  launcher must be installed. The app never starts the game's program itself.
+- **Play time.** For a game started from here, time counts while a program from
+  the game's folder is running, apart from helpers such as crash reporters. If
+  none appears within ten minutes, the launcher says so and counts nothing.
+- **Steam games in Epic's library** are listed once, as Steam games.
+
+If Epic changes the format of its files, new games may be missing until this app
+is updated. Games you already have in the list stay there with their play time.
 
 ## AI providers
 
@@ -144,7 +169,7 @@ flowchart LR
         Panel[Sage panel]
         Backend[Backend in Rust]
     end
-    Steam[Steam library on this PC]
+    Stores[Steam and Epic libraries on this PC]
     Files[Settings and chats on this PC]
     Gemini[Gemini API]
     Claude[Claude Code tool]
@@ -153,7 +178,7 @@ flowchart LR
     Launcher <--> Backend
     Panel <--> Backend
     Game -- screenshot --> Backend
-    Steam -- list of games --> Backend
+    Stores -- list of games --> Backend
     Backend <--> Files
     Backend <--> Gemini
     Backend <--> Claude
@@ -168,9 +193,10 @@ interface of Windows.
 
 **What is sent with a question.** Your question, up to 20 earlier questions and
 answers from the same game's chat, the game's name (for Steam games also its
-Steam ID) and the screenshot, if you added one. For a window you linked yourself,
-the file name and product name of its program are sent instead. All of this goes to
-the provider you chose, whose own terms and privacy rules apply.
+Steam ID) and the screenshot, if you added one. For a linked window that is not a
+game in your library, the file name and product name of its program are sent
+instead. All of this goes to the provider you chose, whose own terms and privacy
+rules apply.
 
 **What is stored on your PC.**
 
@@ -183,14 +209,17 @@ the provider you chose, whose own terms and privacy rules apply.
 - Your game list, play time and settings.
 - The color of each game and the layout you chose for the launcher.
 
-**Other connections.** The app loads game covers and background pictures from
-Steam's servers. It has no user account and collects no usage data.
+**Other connections.** The app loads covers and background pictures of Steam
+games from Steam's servers, and covers of Epic games from Epic's server. It has no
+user account and collects no usage data.
 
 ## Limits
 
 - The panel cannot appear over games in exclusive fullscreen mode.
 - The hotkeys cannot be changed yet.
-- Only Steam games are found automatically. Other games work through **Link**.
+- Only Steam and Epic games are found automatically. Other games work through
+  **Link**.
+- Epic games have only been tested with made-up data so far.
 - Translation works only with Gemini, and only into English.
 - Gemini answers without searching the web, so it may not know recent game
   updates. AI answers can be wrong.
@@ -202,6 +231,7 @@ Steam's servers. It has no user account and collects no usage data.
 | Problem                             | What to do                                                                                                      |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | The panel does not appear           | Set the game to borderless or windowed mode.                                                                    |
+| An Epic game does not start         | Check that the Epic launcher is installed and can start the game itself, then launch it again.                  |
 | A hotkey does nothing               | Another program may use it. **Settings > Hotkeys** shows which one failed. Close that program and restart Sage. |
 | Claude or OpenAI is not available   | Check that the tool is installed and signed in, then click **Re-check CLIs** in Settings.                       |
 | The screenshot is black             | Protected content cannot be captured. Otherwise, try borderless mode.                                           |

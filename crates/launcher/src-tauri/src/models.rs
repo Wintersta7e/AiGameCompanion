@@ -65,6 +65,10 @@ pub(crate) struct Game {
     pub cover_art_path: Option<String>,
     pub last_played: Option<String>,
     pub play_time_minutes: u64,
+    /// Only a file that other accounts of the PC may be able to write names
+    /// this installation, so the overlay links its programs only when the user
+    /// does. Set anew by every scan that lists the game.
+    pub from_shared_file: bool,
     #[serde(flatten)]
     pub unknown: UnknownFields,
 }
@@ -343,6 +347,7 @@ mod tests {
             "cover_art_path",
             "last_played",
             "play_time_minutes",
+            "from_shared_file",
         ];
         expected.sort_unstable();
         assert_eq!(

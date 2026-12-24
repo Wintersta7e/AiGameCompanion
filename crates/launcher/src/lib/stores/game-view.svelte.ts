@@ -18,6 +18,7 @@ import {
   getLaunchError,
   getLogsError,
   getSelectedGame,
+  hasNeverAppeared,
   launchBlocked,
   type Game,
 } from './games.svelte';
@@ -93,6 +94,11 @@ const STATUSES: Partial<Record<string, StatusWords>> = {
   },
 };
 
+// Only a game started through Epic is watched for this.
+const NEVER_APPEARED =
+  'Epic did not start the game within ten minutes, or it runs from another folder. ' +
+  'No play time was counted. Try to start it in the Epic launcher.';
+
 interface AiWords {
   /** The provider, and the model it answers with. */
   provider: string;
@@ -132,7 +138,7 @@ interface GameView {
   mood: StatusWords['mood'];
   launchLabel: string;
   launchBlocked: boolean;
-  /** Why the launch failed or the log did not open, if one did. */
+  /** Why the launch failed, came to nothing, or the log did not open, if one did. */
   problem: string;
   /** What Sage is doing now. */
   line: string;
@@ -148,6 +154,10 @@ interface GameView {
   minutes: number;
   lastPlayed: string;
   source: string;
+}
+
+function launchProblem(id: string): string {
+  return hasNeverAppeared(id) ? NEVER_APPEARED : (getLaunchError(id) ?? '');
 }
 
 function read(): GameView | null {
@@ -167,7 +177,7 @@ function read(): GameView | null {
     mood: words.mood,
     launchLabel: words.launch,
     launchBlocked: launchBlocked(game.id),
-    problem: getLogsError() ?? getLaunchError(game.id) ?? '',
+    problem: getLogsError() ?? launchProblem(game.id),
     line: words.line ?? line,
     beam: invites ? 'Ctrl+Shift+G opens Sage' : (words.line ?? line),
     ai,

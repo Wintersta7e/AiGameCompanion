@@ -34,6 +34,15 @@ const empty = {
   last_played: null,
   play_time_minutes: 0,
 };
+const epic = {
+  ...full,
+  id: 'epic_i1',
+  name: 'Tidewater Station',
+  source: 'epic',
+  source_id: 'n:i1:a',
+  exe_name: 'tidewater.exe',
+  cover_art_path: 'http://localhost/tide.jpg' as string | null,
+};
 
 const AI = {
   gemini: true,
@@ -139,6 +148,7 @@ const scan = async (found: () => unknown) => {
 
 void test('LayoutRefined states: a first scan says so and holds the place of the list', () => {
   assert.match(squeeze(target.querySelector('[role="status"]')?.textContent), /Looking for your/u);
+  assert.match(text(), /looks for games from Steam and Epic/u);
   assert.equal(target.querySelectorAll(':scope .ambient .waiting').length, 5);
 });
 
@@ -148,6 +158,7 @@ void test('LayoutRefined: an empty library offers a scan, and the found games ar
     squeeze(target.querySelector('[role="status"]')?.textContent),
     /No games found yet/u,
   );
+  assert.match(text(), /finds your installed Steam and Epic games/u);
   assert.doesNotMatch(text(), /Ctrl\+Shift\+G/u, 'offered before it is known to work');
   await view.loadFailedHotkeys();
   await settle();
@@ -170,6 +181,14 @@ void test('LayoutRefined states: a failed first scan gives its reason and anothe
   assert.ok(row('Lanternfall Vale'), text());
   assert.deepEqual(alerts(), []);
 });
+
+/** The event with what the backend sends right behind it: the end of the launch, which reloads the library. */
+const neverAppeared = async (id: string) => {
+  await emitEvent('game-never-appeared', id);
+  await emitEvent('game-finished', id);
+};
+const NEVER_APPEARED =
+  /did not start the game within ten minutes.*No play time was counted.*in the Epic launcher/u;
 
 /** Three games, the first one selected, everything set up and nothing wrong. */
 const fresh = async () => {
@@ -257,6 +276,37 @@ void test('LayoutRefined states: launching, running and a launch that failed', a
   assert.equal(alerts().length, 1);
   assert.match(alerts()[0] ?? '', /the program is not there/u);
   assert.equal(button('Launch')?.disabled, false);
+});
+
+void test('LayoutRefined states: a game Epic never started says so until it is launched again', async () => {
+  await fresh();
+  await scan(() => [epic, orbit]);
+  await click(button('Launch'));
+  await neverAppeared(epic.id);
+  assert.equal(alerts().length, 1);
+  assert.match(alerts()[0] ?? '', NEVER_APPEARED);
+  assert.equal(button('Launch')?.disabled, false);
+  await click(row('Orbit Salvagers Nine'));
+  assert.deepEqual(alerts(), [], 'told with another game');
+  await click(row('Tidewater Station'));
+  assert.equal(alerts().length, 1);
+  await click(button('Launch'));
+  assert.deepEqual(alerts(), []);
+});
+
+void test('LayoutRefined details: an Epic game shows its cover, or its initial, and its source', async () => {
+  await fresh();
+  await scan(() => [epic, { ...epic, id: 'epic_i2', name: 'Umber Coast', cover_art_path: null }]);
+  assert.equal(value('Source'), 'Epic');
+  assert.match(squeeze(row('Tidewater Station')?.textContent), /Epic, 43h$/u);
+  const shown = [...target.querySelectorAll('img')].map((img) => img.src);
+  assert.deepEqual(
+    shown,
+    [epic.cover_art_path, epic.cover_art_path],
+    'its row and the link station',
+  );
+  await click(row('Umber Coast'));
+  assert.equal(squeeze(target.querySelector(':scope .link .cover')?.textContent), 'U');
 });
 
 void test('LayoutRefined states: a log that does not open is told until another game is chosen', async () => {
