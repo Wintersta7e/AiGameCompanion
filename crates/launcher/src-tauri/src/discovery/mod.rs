@@ -1,3 +1,4 @@
+pub(crate) mod epic;
 pub(crate) mod steam;
 
 use std::collections::BTreeSet;
@@ -14,6 +15,9 @@ pub(crate) struct ScanOutcome {
     pub source: GameSource,
     pub games: Vec<Game>,
     pub removes: Removes,
+    /// Ids of listed games the source had no description of this time: their
+    /// stored name, cover and source id are better than what the scan made up.
+    pub undescribed: BTreeSet<String>,
 }
 
 /// The stored games of its own source a scan takes out of the library.
@@ -31,6 +35,7 @@ impl ScanOutcome {
             source,
             games,
             removes: Removes::Only(BTreeSet::new()),
+            undescribed: BTreeSet::new(),
         }
     }
 

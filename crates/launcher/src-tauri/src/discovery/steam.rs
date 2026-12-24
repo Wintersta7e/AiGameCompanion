@@ -93,6 +93,7 @@ pub(crate) fn scan_steam_dir(steam_dir: &SteamDir) -> ScanOutcome {
             source: GameSource::Steam,
             games,
             removes: Removes::Unlisted,
+            undescribed: std::collections::BTreeSet::new(),
         }
     } else {
         ScanOutcome::partial(GameSource::Steam, games)
@@ -149,6 +150,7 @@ fn scan_library(library: &Library, games: &mut Vec<Game>) -> bool {
             cover_art_path,
             last_played: None,
             play_time_minutes: 0,
+            from_shared_file: false,
             unknown: crate::models::UnknownFields::new(),
         };
         // The same manifest in two libraries (a stale copy left after

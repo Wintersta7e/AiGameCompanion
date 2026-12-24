@@ -49,8 +49,8 @@ pub(crate) struct GameInfo {
     /// file stem. Empty when the exe path could not be read. One input to the
     /// identity block a linked request carries.
     pub(crate) name: String,
-    /// Whether requests may use this window: a library game, or a window the
-    /// user linked this session.
+    /// Whether requests may use this window: a library game not known from a
+    /// shared file only, or a window the user linked this session.
     pub(crate) linked: bool,
     /// What a linked request may say about the game; never sent to the page.
     #[serde(skip)]
@@ -450,9 +450,10 @@ struct Classification {
 /// Name the detected window, decide whether requests may use it and what they
 /// may say about it: a library game is linked, named by the library and
 /// identified by its id and Steam app id; any other window is named by its exe
-/// stem, identified as a program and linked only if the user linked this
-/// (pid, exe) this session. A window whose exe path could not be read is never
-/// linked and has no identity and no key.
+/// stem and identified as a program. Such a window, and a library game only a
+/// file other accounts may write knows of, is linked only if the user linked
+/// this (pid, exe) this session. A window whose exe path could not be read is
+/// never linked and has no identity and no key.
 fn classify(
     exe: &str,
     pid: u32,
@@ -467,11 +468,12 @@ fn classify(
             game_key: String::new(),
         };
     }
+    let by_user = user_linked.contains(&(pid, exe.to_owned()));
     let exe_key = || format!("exe:{}", normalize_path(exe));
     if let Some(game) = library_match(exe, games) {
         return Classification {
             name: identity_text(&game.name),
-            linked: true,
+            linked: by_user || !game.from_shared_file,
             identity: Identity::Library {
                 game_id: game.id.clone(),
                 steam_app_id: steam_app_id(game),
@@ -485,7 +487,7 @@ fn classify(
     }
     Classification {
         name: identity_text(&exe_stem(exe)),
-        linked: user_linked.contains(&(pid, exe.to_owned())),
+        linked: by_user,
         identity: Identity::Program { product_name: None },
         game_key: exe_key(),
     }
@@ -1317,6 +1319,45 @@ mod tests {
             classify(r"C:\Games\Foo\foo.exe", 7, &reversed, &nothing_linked).name,
             "RealName"
         );
+    }
+
+    /// A file that other accounts may write names the game but does not speak
+    /// for the user: none of its programs is linked before the user links it.
+    #[test]
+    fn a_game_from_a_shared_file_waits_for_the_user() {
+        let named_by = |from_shared_file: bool| {
+            [Game {
+                id: "epic_a".to_owned(),
+                source: GameSource::Epic,
+                from_shared_file,
+                ..game("Foo", r"C:\Games\Foo", Some(r"C:\Games\Foo\Start.exe"))
+            }]
+        };
+        let expected = |linked: bool| Classification {
+            name: "Foo".to_owned(),
+            linked,
+            identity: Identity::Library {
+                game_id: "epic_a".to_owned(),
+                steam_app_id: None,
+            },
+            game_key: "library:epic_a".to_owned(),
+        };
+        let nothing_linked = HashSet::new();
+        for exe in [r"C:\Games\Foo\Start.exe", r"C:\Games\Foo\Bin\Other.exe"] {
+            let by_user = HashSet::from([(7, exe.to_owned())]);
+            for (from_shared_file, pid, user_linked, linked) in [
+                (true, 7, &nothing_linked, false),
+                (true, 7, &by_user, true),
+                (true, 8, &by_user, false),
+                (false, 7, &nothing_linked, true),
+            ] {
+                assert_eq!(
+                    classify(exe, pid, &named_by(from_shared_file), user_linked),
+                    expected(linked),
+                    "{exe}, pid {pid}, from a shared file: {from_shared_file}"
+                );
+            }
+        }
     }
 
     /// `classify_cases`' Steam rows: only a non-zero `u32` in plain digits is an
