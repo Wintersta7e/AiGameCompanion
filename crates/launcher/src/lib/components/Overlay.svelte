@@ -106,6 +106,8 @@
   }
 
   const PROVIDER_ORDER: Provider[] = ['gemini', 'claude', 'openai'];
+  // Said before the first question, and behind the title bar's "AI" from then on.
+  const AI_NOTE = 'Sage is an AI, and its answers can be wrong.';
   const SUGGESTIONS = ['Where do I go next?', "What's this enemy weak to?", 'Explain this screen'];
   const RECAP_QUESTION = 'Where was I?';
 
@@ -1028,6 +1030,8 @@
     <div class="titlebar" data-tauri-drag-region>
       <SageOrb mood={thinking ? 'busy' : 'rest'} size={32} />
       <span class="wordmark" data-tauri-drag-region>Sage</span>
+      <button class="ai-tag" aria-describedby="ai-tip" type="button">AI</button>
+      <div id="ai-tip" class="ai-tip" role="tooltip">{AI_NOTE}</div>
       <div class="title-actions">
         <button
           class="icon-btn renew"
@@ -1256,6 +1260,8 @@
                 {/each}
               </div>
             {/if}
+            <!-- last: a low panel opens scrolled to the end -->
+            <p class="ai-note">{AI_NOTE}</p>
           {:else}
             {#each messages as m, i (i)}
               {#if m.role === 'user'}
@@ -1723,10 +1729,43 @@
     user-select: none;
   }
   .wordmark {
-    flex: 1;
     font: 700 19px var(--font-display);
   }
+  .ai-tag {
+    margin-left: -6px;
+    padding: 3px 7px;
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    font: 600 12px var(--font-body);
+    color: var(--color-t-mid);
+    background: none;
+    cursor: help;
+  }
+  /* Under the title bar and over the rest, so that it takes no room from the chat. */
+  .ai-tip {
+    position: absolute;
+    top: 52px;
+    right: 12px;
+    left: 12px;
+    z-index: 6;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--color-t-hi);
+    background: var(--color-ink-3);
+    box-shadow:
+      inset 0 0 0 1px var(--color-line),
+      0 8px 24px rgba(0, 0, 0, 0.5);
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .ai-tag:hover + .ai-tip,
+  .ai-tag:focus + .ai-tip {
+    visibility: visible;
+  }
   .title-actions {
+    margin-left: auto;
     display: flex;
     gap: 2px;
   }
@@ -2051,6 +2090,11 @@
   /* The intro text wraps in the template; pre-wrap would render those breaks. */
   .bubble.intro {
     white-space: normal;
+    color: var(--color-t-mid);
+  }
+  .ai-note {
+    margin: 0;
+    font-size: 14px;
     color: var(--color-t-mid);
   }
   /* A question flies up from the composer. */
@@ -2521,6 +2565,9 @@
     }
     .titlebar {
       padding: 4px 8px 4px 14px;
+    }
+    .ai-tip {
+      top: 42px;
     }
     .gamebar {
       margin: 0 10px 6px;

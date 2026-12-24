@@ -11,7 +11,8 @@ You can ask an AI about what is on the screen, or have foreign text translated,
 without switching to another window.
 
 You need your own access to an AI: a Google Gemini key, or the Claude or Codex
-command line tool. In the app, the assistant is called **Sage**.
+command line tool. In the app, the assistant is called **Sage**. Sage is an AI, and
+its answers can be wrong.
 
 ![The Sage panel open over a game, answering a question about a locked gate](screenshots/overlay.png)
 
@@ -151,6 +152,29 @@ installing one, click **Re-check CLIs** in Settings.
 If a provider fails, you see an error. The app never sends your question to a
 different provider instead.
 
+### The providers' rules
+
+When you ask a question, the rules of your provider apply. Read them before you
+start.
+
+- **Gemini.** You must be 18 or older to use the Gemini API. On the free tier,
+  Google may use what you send to improve its products, and people may read it. Do
+  not send anything personal. In the European Economic Area, Switzerland and the
+  UK, Google asks for a key with billing. See
+  [Google's terms](https://aistudio.google.com/docs/terms).
+- **Claude.** The app starts the Claude Code tool on your PC, and the tool uses its
+  own sign-in. Your agreement with Anthropic applies. Anthropic tells developers
+  whose products use Claude to work with API keys. Its page does not say whether an
+  app like this one may start the tool while it is signed in with a subscription.
+  See [Anthropic's page](https://code.claude.com/docs/en/legal-and-compliance).
+- **OpenAI.** The app starts the Codex tool on your PC, and the tool uses its own
+  sign-in. Your agreement with OpenAI applies. OpenAI recommends an API key
+  for automation. See
+  [OpenAI's page](https://learn.chatgpt.com/docs/auth).
+
+For Claude Code and Codex, an API key set up in the tool is the way their makers
+clearly allow.
+
 ## How it works
 
 The panel is a separate window that Windows draws above the game. The app does
@@ -216,7 +240,8 @@ answers from the same game's chat, the game's name (for Steam games also its
 Steam ID) and the screenshot, if you added one. For a linked window that is not a
 game in your library, the file name and product name of its program are sent
 instead. All of this goes to the provider you chose, whose own terms and privacy
-rules apply.
+rules apply. On Gemini's free tier, people may read it: see
+[the providers' rules](#the-providers-rules).
 
 **What a web search sends.** Only when **Search** is on. The model writes the
 searches from your question, the game's name, earlier messages and the
@@ -313,4 +338,8 @@ Changes in each version are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE)
+AI Game Companion is open source under the [MIT license](LICENSE). The download
+contains `THIRD-PARTY-NOTICES.txt` with the licenses of the parts it is built from.
+
+This is an independent project. It is not affiliated with Google, Anthropic, OpenAI,
+Steam or Epic Games.

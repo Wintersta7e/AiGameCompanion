@@ -11,6 +11,7 @@
     "scripts/hygiene-scan.ts!",
     "scripts/licence-list.selftest.ts!",
     "scripts/licence-list.ts!",
+    "scripts/make-icons.ts!",
     "scripts/npm-audit.selftest.ts!",
     "scripts/npm-audit.ts!",
     "scripts/osv-scan.selftest.ts!",
@@ -21,6 +22,8 @@
     "scripts/scorecard-summary.ts!",
     "scripts/test-ids.selftest.ts!",
     "scripts/test-ids.ts!",
+    "scripts/third-party-notices.selftest.ts!",
+    "scripts/third-party-notices.ts!",
     "scripts/wiring-check.selftest.ts!",
     "scripts/wiring-check.ts!"
   ],

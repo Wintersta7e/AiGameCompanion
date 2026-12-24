@@ -24,9 +24,15 @@ const availability = {
 };
 const backend = { availability };
 
+// What the page asked to have opened: each command with what it carried.
+const opened: string[] = [];
 // The key store's replies, each held until the test settles it.
 const keySaves: { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[] = [];
-answerCommands((cmd) => {
+answerCommands((cmd, args) => {
+  if (cmd.startsWith('open_')) {
+    opened.push(`${cmd} ${JSON.stringify(args)}`);
+    return null;
+  }
   switch (cmd) {
     case 'get_settings':
       return {
@@ -132,5 +138,44 @@ void test('SettingsModal: Save chats says that searches and page links are kept 
     modal.target.textContent,
     /chat text on this PC, with the searches and page links of answers/u,
   );
+  await modal.unmount();
+});
+
+const press = async (target: HTMLElement, name: string) => {
+  const button = [...target.querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+  assert.ok(button, `no ${name} button`);
+  button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event);
+  await settle();
+};
+// The page's words with the line breaks of its source taken out.
+const words = (target: HTMLElement) => target.textContent.replaceAll(/\s+/gu, ' ');
+
+void test("SettingsModal: Google's rules for a Gemini key stand beside the key, with a link", async () => {
+  const modal = await mountComponent(url, { open: true });
+  const shown = words(modal.target);
+  for (const rule of [
+    'You must be 18 or older to use the Gemini API.',
+    'On the free tier, Google may use what you send to improve its products, and people may read it. Do not send anything personal.',
+    'In the European Economic Area, Switzerland and the UK, Google asks for a key with billing.',
+  ]) {
+    assert.ok(shown.includes(rule), rule);
+  }
+  opened.length = 0;
+  await press(modal.target, "Google's terms");
+  assert.deepEqual(opened, ['open_url {"url":"https://aistudio.google.com/docs/terms"}']);
+  await modal.unmount();
+});
+
+void test('SettingsModal: About names the license, the notices file and whose app this is not', async () => {
+  const modal = await mountComponent(url, { open: true });
+  await press(modal.target, 'About');
+  const shown = words(modal.target);
+  for (const statement of [
+    'AI Game Companion is open source under the MIT license.',
+    'THIRD-PARTY-NOTICES.txt beside the program lists the licenses of the parts it is built from.',
+    'This is an independent project. It is not affiliated with Google, Anthropic, OpenAI, Steam or Epic Games.',
+  ]) {
+    assert.ok(shown.includes(statement), statement);
+  }
   await modal.unmount();
 });

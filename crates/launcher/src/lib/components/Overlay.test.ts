@@ -1201,3 +1201,44 @@ void test('Overlay search: the switch starts as the user left it', async () => {
     await later.unmount();
   }
 });
+
+const AI_NOTE = 'Sage is an AI, and its answers can be wrong.';
+const chatText = () => overlay.target.querySelector('.msglist')?.textContent ?? '';
+// The words that stay in the title bar, and the sentence they are described by.
+const aiTag = () => {
+  const tag = [...overlay.target.querySelectorAll<HTMLElement>(':scope .titlebar button')].find(
+    (button) => button.textContent.trim() === 'AI',
+  );
+  const tip = overlay.target.querySelector('.ai-tip');
+  const described = tip !== null && tag?.getAttribute('aria-describedby') === tip.id;
+  return described ? tip.textContent.trim() : null;
+};
+const tab = (name: string) =>
+  [...overlay.target.querySelectorAll<HTMLButtonElement>('button.tab')].find(
+    (button) => button.textContent.trim() === name,
+  );
+
+void test('Overlay: whoever opens an empty chat reads that Sage is an AI and can be wrong', async () => {
+  backend.chatView = { ...backend.chatView, displayGeneration: 80, exchanges: [] };
+  await show();
+  assert.ok(chatText().includes(AI_NOTE), 'a linked game');
+  await show({ linked: false });
+  assert.ok(chatText().includes(AI_NOTE), 'a window that is not linked');
+  await emitEvent('overlay-status', null);
+  assert.ok(chatText().includes(AI_NOTE), 'no game');
+});
+
+void test('Overlay: the title bar still says it once the chat has messages and in Translate', async () => {
+  backend.chatView = { ...backend.chatView, displayGeneration: 81, exchanges: [] };
+  await show();
+  const request = await ask('Are you a person?');
+  request.send({ kind: 'chunk', text: 'NO.' });
+  request.finish();
+  await settle();
+  assert.ok(!chatText().includes(AI_NOTE), 'the sentence takes room from the answers');
+  assert.equal(aiTag(), AI_NOTE, 'with messages');
+
+  await click(tab('Translate'));
+  assert.equal(aiTag(), AI_NOTE, 'in Translate');
+  await click(tab('Chat'));
+});

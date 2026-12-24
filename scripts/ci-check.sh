@@ -1948,6 +1948,14 @@ declare_table() {
 	row name='licence list' tags=supply-chain category=both target=any tools=node,cargo-deny,rust \
 		count='^licence list: deny [0-9]+' zero='^licence list: deny [0-9]+ config [0-9]+ npm-only [0-9]+ npm packages ([0-9]+)' \
 		cmd='node crates/launcher/scripts/licence-list.ts .'
+	row name='third-party notices self-test' tags=supply-chain category=both target=any tools=node \
+		count='^third-party notices self-test: ' zero='cases ([0-9]+)' \
+		cmd='node crates/launcher/scripts/third-party-notices.selftest.ts'
+	# Needs no release build, so a dependency without a licence text fails its own
+	# pull request. In rust-host: the job with the toolchain and the npm packages.
+	row name='third-party notices' tags=rust-host category=both target=any tools=rust,node,npm:vite \
+		count='^third-party notices: ' zero='^third-party notices: crate ([0-9]+) npm [0-9]+ std [0-9]+ library [0-9]+ texts [0-9]+' \
+		cmd='node crates/launcher/scripts/third-party-notices.ts make .'
 	row name='binary audit self-test' tags=release-audit category=both target=any \
 		tools=strings,iconv,llvm-readobj,sha256sum count='^self-test: ' zero='planted ([0-9]+)' \
 		cmd='scripts/binary-audit.sh self-test'
@@ -1957,13 +1965,13 @@ declare_table() {
 	row name='binary audit' tags=release-audit category=ci-only target=any requires='release build' \
 		tools=strings,llvm-readobj,sha256sum count='^audit: ' zero='files ([0-9]+)' \
 		cmd='scripts/binary-audit.sh audit --public-runner release crates/launcher/dist'
-	# The release assets: the zip, a Rust and an npm SBOM, and SHA256SUMS.
+	# The release assets: the zip with the notices, a Rust and an npm SBOM, and SHA256SUMS.
 	row name='release assets' tags=release-audit category=ci-only target=any requires='release build' \
-		tools=rust,node,npm,cargo-cyclonedx,jq,zip count='^release assets: files' \
+		tools=rust,node,npm,npm:vite,cargo-cyclonedx,jq,zip count='^release assets: files' \
 		zero='^release assets: files ([0-9]+)' \
 		cmd="v=\$(scripts/release-assets.sh version) && scripts/release-assets.sh \"\${v}\" release/assets"
 	row name='release assets check' tags=release-audit category=ci-only target=any requires='release assets' \
-		tools=rust,jq,unzip,cmp,sha256sum,strings,llvm-readobj count='^release assets check: ' \
+		tools=rust,node,npm:vite,jq,unzip,cmp,sha256sum,strings,llvm-readobj count='^release assets check: ' \
 		zero='^release assets check: files ([0-9]+)' \
 		cmd="v=\$(scripts/release-assets.sh version) && scripts/release-assets.sh check \"\${v}\" release/assets"
 	row name='secret scan self-test' tags=secrets category=both target=any tools=gitleaks,git \
