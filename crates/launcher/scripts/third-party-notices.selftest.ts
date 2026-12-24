@@ -87,9 +87,9 @@ const TOOLCHAIN = [
   `<summary><code>LICENSE</code></summary>\n<pre>\n${MIT('Library &#38; Co')}</pre>`,
   '<h3>P other-platform-0.1.0</h3><p><b>License:</b> MIT</p>',
 ].join('\n');
-const library = (compiled: readonly string[]): string => {
+const library = (compiled: readonly string[], notices = TOOLCHAIN): string => {
   try {
-    const found = standardLibrary(TOOLCHAIN, '9.9.9', compiled, (id) =>
+    const found = standardLibrary(notices, '9.9.9', compiled, (id) =>
       id === 'Apache-2.0' ? APACHE : undefined,
     );
     return JSON.stringify([found.map((part) => part.name), make(found).failures, found]);
@@ -260,6 +260,11 @@ const cases: readonly Case[] = [
     name: 'a crate in the library that its notices do not name',
     found: library(['std', 'stranger']),
     holds: 'does not name stranger, a crate in the library',
+  },
+  {
+    name: "a tag in the toolchain's notices that never ends",
+    found: library(['std', 'in_library'], TOOLCHAIN.replace('Library &#38; Co', '<b Library')),
+    holds: 'has a tag that never ends',
   },
   { name: 'first allowed choice', found: chosen('A OR B', 'B', 'A'), is: '{"used":["A"]}' },
   { name: 'only choice with a text', found: chosen('A/B', 'B'), is: '{"used":["B"]}' },

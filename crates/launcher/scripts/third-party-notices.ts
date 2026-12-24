@@ -567,14 +567,21 @@ const npmPackages = async (root: string): Promise<Candidate[]> => {
 };
 
 const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"' };
+const withoutTags = (html: string): string => {
+  const [text = '', ...tags] = html.split('<');
+  const after = tags.map((tag) => {
+    const end = tag.indexOf('>');
+    if (end === -1) throw new Error("the toolchain's notices file has a tag that never ends");
+    return tag.slice(end + 1);
+  });
+  return [text, ...after].join('');
+};
 const plain = (html: string): string =>
-  html
-    .replaceAll(/<[^>]*>/gu, '')
-    .replaceAll(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/giu, (whole, dec, hex, name) => {
-      if (typeof dec === 'string') return String.fromCodePoint(Number(dec));
-      if (typeof hex === 'string') return String.fromCodePoint(Number.parseInt(hex, 16));
-      return ENTITIES[String(name)] ?? whole;
-    });
+  withoutTags(html).replaceAll(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/giu, (whole, dec, hex, name) => {
+    if (typeof dec === 'string') return String.fromCodePoint(Number(dec));
+    if (typeof hex === 'string') return String.fromCodePoint(Number.parseInt(hex, 16));
+    return ENTITIES[String(name)] ?? whole;
+  });
 
 // The library's own crates; the toolchain's notices cover them as one part.
 const STD_OWN =
