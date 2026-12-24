@@ -13,11 +13,14 @@ import {
   STORED_NAMES,
   TEST_IDENTIFIER,
   chatFileName,
+  errorSaid,
   fileProblem,
   identifierIn,
   isHostedRunner,
+  labelsSaid,
   logErrors,
   pageProblem,
+  portPolicy,
   refusal,
   standInCli,
   startWorkEnded,
@@ -25,6 +28,7 @@ import {
   storedLibrary,
   summary,
   takenHotkeys,
+  targetsSaid,
   type Account,
   type Verdict,
 } from './app-smoke-checks.ts';
@@ -40,6 +44,13 @@ const RUNNER: Account = {
 const PC: Account = { ...RUNNER, hostedRunner: false, identifier: TEST_IDENTIFIER };
 const refused = (account: Account, why: string): boolean =>
   refusal(account)?.includes(why) === true;
+
+const HOSTED = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' };
+const OWN_RUNNER = { ...HOSTED, RUNNER_ENVIRONMENT: 'self-hosted' };
+const EXE = String.raw`C:\Invented\launcher.exe`;
+const NO_PORT = new TypeError('fetch failed', {
+  cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }),
+});
 
 const counts = (...verdicts: readonly Verdict[]): string => {
   const { line, code } = summary(verdicts.map((verdict) => ({ name: 'a', verdict, said: '' })));
@@ -88,14 +99,25 @@ const cases: Readonly<Record<string, boolean>> = {
   'a config.toml stops it': refused({ ...RUNNER, configBeside: true }, 'config.toml'),
   'another program is refused': refused({ ...RUNNER, identifier: null }, 'does not hold'),
   'another system is refused': refused({ ...RUNNER, platform: 'linux' }, 'needs Windows'),
-  "a runner of one's own is a PC": !isHostedRunner({
-    GITHUB_ACTIONS: 'true',
-    RUNNER_ENVIRONMENT: 'self-hosted',
-  }),
-  "GitHub's runner is a runner": isHostedRunner({
-    GITHUB_ACTIONS: 'true',
-    RUNNER_ENVIRONMENT: 'github-hosted',
-  }),
+  "a runner of one's own is a PC": !isHostedRunner(OWN_RUNNER),
+  "GitHub's runner is a runner": isHostedRunner(HOSTED),
+
+  "GitHub's runner gets the policy":
+    JSON.stringify(portPolicy(HOSTED, EXE, 4711)) ===
+    '{"program":"launcher.exe","argument":"--remote-debugging-port=4711"}',
+  'a PC gets no policy': portPolicy({}, EXE, 4711) === null,
+  "a runner of one's own gets no policy": portPolicy(OWN_RUNNER, EXE, 4711) === null,
+  'half a runner gets no policy':
+    portPolicy({ RUNNER_ENVIRONMENT: 'github-hosted' }, EXE, 4711) === null,
+
+  'a refused request is told with its code':
+    errorSaid(NO_PORT) === 'TypeError: fetch failed (ECONNREFUSED)',
+  'an error without a code is told': errorSaid(new Error('no answer')) === 'Error: no answer',
+  'the targets are counted by type':
+    targetsSaid(['page', 'worker', 'page']) === 'the port lists 2 page, 1 worker',
+  'no target is told': targetsSaid([]) === 'the port lists no target',
+  'the labels are told': labelsSaid(['main', null]) === 'labels: main, (no label)',
+  'no label is told': labelsSaid([]) === 'labels: none',
 
   'the identifier is found': identifierIn(Buffer.from(`\0${IDENTIFIER}\0`)) === IDENTIFIER,
   'the longer identifier wins':

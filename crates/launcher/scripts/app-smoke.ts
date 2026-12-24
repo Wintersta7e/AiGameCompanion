@@ -7,8 +7,9 @@
 // It prints a line per case (ok, FAIL with what was seen, not run with why) and
 // the counts. It refuses an account that holds the program's data, and outside
 // a hosted runner every build without the test identifier. It ends only
-// processes it started and deletes only folders it created. The one question it
-// asks goes to a stand-in for Claude, never to a provider.
+// processes it started and deletes only folders it created. On a hosted runner,
+// never on a PC, it sets a policy of the machine for its run. The one question
+// it asks goes to a stand-in for Claude, never to a provider.
 // Exit status: 0 pass, 1 fail or refused, 2 usage.
 import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync } from 'node:fs';
@@ -25,11 +26,13 @@ import {
   STORED_NAMES,
   caseLine,
   chatFileName,
+  errorSaid,
   fileProblem,
   identifierIn,
   isHostedRunner,
   logErrors,
   pageProblem,
+  portPolicy,
   refusal,
   standInCli,
   startWorkEnded,
@@ -39,6 +42,7 @@ import {
   takenHotkeys,
   type MainPage,
   type Outcome,
+  type PortPolicy,
   type Verdict,
 } from './app-smoke-checks.ts';
 import {
@@ -72,6 +76,8 @@ interface Rig {
   pid: number | null;
   main: Page | null;
   standIn: StandIn | null;
+  /** The policy this run wrote and has to remove. */
+  policy: PortPolicy | null;
 }
 interface Running {
   readonly pid: number;
@@ -122,15 +128,44 @@ const end = async (rig: Rig): Promise<void> => {
   await rig.desk.end(tree);
 };
 
+const portGiven = async (rig: Rig, pid: number): Promise<string> => {
+  try {
+    return await rig.desk.portGiven(pid, rig.port);
+  } catch (error: unknown) {
+    return errorSaid(error);
+  }
+};
+
+/** The page of the window `label`; past the limit, an error with what was seen last. */
+const pageOf = async (
+  rig: Rig,
+  pid: number,
+  label: string,
+  limitMs: number,
+  otherwise: string,
+): Promise<Page> => {
+  let seen = '';
+  const page = await until(limitMs, async () => {
+    const look = await Page.find(rig.port, label);
+    if (look.page === null) ({ seen } = look);
+    return look.page;
+  });
+  if (page !== null) return page;
+  const given = await portGiven(rig, pid);
+  throw new Error(
+    `${otherwise}; last seen: ${seen}; port in the command line of its WebView2: ${given}`,
+  );
+};
+
 /** Start the program. One that an earlier case left behind is ended first. */
 const start = async (rig: Rig): Promise<Running> => {
   await end(rig);
-  const pid = pidOf(startProgram(rig.exe, rig.port, rig.tools));
+  const pid = pidOf(startProgram(rig.exe, rig.port, rig.tools, rig.policy));
   rig.pid = pid;
   rig.started.push(...(await rig.desk.tree(pid)));
-  const main = await until(30_000, () => Page.find(rig.port, 'main'));
+  const main = await pageOf(rig, pid, 'main', 30_000, 'the main page never came up');
   rig.main = main;
-  return { pid, main: found(main, 'the main page never came up') };
+  return { pid, main };
 };
 
 /** The program with the stored library; the cases from the third on share one start. */
@@ -229,7 +264,7 @@ const secondStart = async (rig: Rig): Promise<Result> => {
   await main.click('button[aria-label="Minimize"]');
   const away = await until(10_000, async () => ((await isMinimized(rig, pid)) ? true : null));
   must(away !== null, 'the main window did not minimize');
-  const second = startProgram(rig.exe, rig.port, rig.tools);
+  const second = startProgram(rig.exe, rig.port, rig.tools, rig.policy);
   const tree = await rig.desk.tree(pidOf(second));
   rig.started.push(...tree);
   const gone = await until(20_000, () => (second.exitCode === null ? null : true));
@@ -273,7 +308,7 @@ const openPanel = async (rig: Rig): Promise<Panel> => {
   await startWork(rig);
   const taken = takenHotkeys(logOf(rig));
   must(taken.length === 0, `another program holds ${taken.join(', ')}; no key was sent`);
-  const page = found(await until(10_000, () => Page.find(rig.port, 'overlay')), 'no panel page');
+  const page = await pageOf(rig, pid, 'overlay', 10_000, 'no panel page');
   if (await panelShown(rig, pid)) await page.click('button[aria-label="Hide"]');
   const standIn = await standInFront(rig);
   await rig.desk.press(standIn.pid, HOTKEY);
@@ -465,6 +500,19 @@ const cleanUp = async (rig: Rig): Promise<void> => {
     rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 };
 
+/** Set the policy where it may be set, before the first start; what went wrong, or null. */
+const policyProblem = async (rig: Rig): Promise<string | null> => {
+  const policy = portPolicy(process.env, rig.exe, rig.port);
+  if (policy === null) return null;
+  try {
+    await rig.desk.setPolicy(policy);
+    rig.policy = policy;
+    return null;
+  } catch (error: unknown) {
+    return errorSaid(error);
+  }
+};
+
 const inOrder = async (rig: Rig, cases: typeof CASES): Promise<Outcome[]> => {
   const [next, ...later] = cases;
   return next === undefined ? [] : [await runCase(rig, ...next), ...(await inOrder(rig, later))];
@@ -473,12 +521,21 @@ const inOrder = async (rig: Rig, cases: typeof CASES): Promise<Outcome[]> => {
 const runCases = async (rig: Rig, only: string | null): Promise<number> => {
   const chosen = CASES.filter(([name]) => only === null || name === only);
   try {
+    const problem = await policyProblem(rig);
+    if (problem !== null) {
+      process.stdout.write(`built app: refused, nothing was started: ${problem}\n`);
+      return 1;
+    }
     const outcomes = await inOrder(rig, chosen);
     const { line, code } = summary(outcomes);
     process.stdout.write(`${line}\n`);
     return code;
   } finally {
-    await cleanUp(rig);
+    try {
+      if (rig.policy !== null) await rig.desk.removePolicy(rig.policy);
+    } finally {
+      await cleanUp(rig);
+    }
   }
 };
 
@@ -508,7 +565,7 @@ const main = async (exe: string, only: string | null): Promise<number> => {
   for (const [name, text] of Object.entries(standInCli()))
     writeFileSync(path.join(tools, name), text);
   const port = await freePort();
-  const nothingYet = { started: [], pid: null, main: null, standIn: null };
+  const nothingYet = { started: [], pid: null, main: null, standIn: null, policy: null };
   return runCases({ exe, desk, port, tools, roaming, local, ...nothingYet }, only);
 };
 

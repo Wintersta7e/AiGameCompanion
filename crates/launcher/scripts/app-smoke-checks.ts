@@ -1,6 +1,7 @@
 // What app-smoke.ts decides without Windows: whether an account may be used,
-// what the stored files hold, what a page or a log says, and the verdict.
+// what the stored files hold, what a page, a port or a log says, and the verdict.
 // app-smoke.selftest.ts runs all of it on any system.
+import path from 'node:path';
 
 export const IDENTIFIER = 'com.aigamecompanion.launcher';
 /** The identifier of a build made to be tried on a PC in use. */
@@ -41,6 +42,51 @@ export const refusal = (account: Account): string | null => {
   if (account.configBeside) return 'a config.toml lies beside the program and may hold a key';
   return null;
 };
+
+export const debuggingArgument = (port: number): string => `--remote-debugging-port=${port}`;
+
+/** One value of the policy that gives WebView2 more arguments: a program's file name and them. */
+export interface PortPolicy {
+  readonly program: string;
+  readonly argument: string;
+}
+
+/**
+ * The policy that opens the debugging port; null on a PC, whose policies stay as they are.
+ * On GitHub's runner the environment variable alone did not open the port. Microsoft's
+ * "Develop secure WebView2 apps": a host that runs elevated ignores the variable and
+ * the policies of the user, and honors those of the machine.
+ */
+export const portPolicy = (
+  env: Readonly<Record<string, string | undefined>>,
+  exe: string,
+  port: number,
+): PortPolicy | null =>
+  isHostedRunner(env)
+    ? { program: path.win32.basename(exe), argument: debuggingArgument(port) }
+    : null;
+
+/** An error by its name, its message and, where it or its cause has one, its code. */
+export const errorSaid = (error: unknown): string => {
+  if (!(error instanceof Error)) return String(error);
+  const codes = [error, error.cause].map((from) =>
+    from instanceof Error && 'code' in from ? String(from.code) : '',
+  );
+  const code = codes.find((each) => each !== '');
+  return `${error.name}: ${error.message}${code === undefined ? '' : ` (${code})`}`;
+};
+
+/** What the debugging port lists: how many targets of which type. */
+export const targetsSaid = (types: readonly string[]): string => {
+  const counts = [...new Set(types)].map(
+    (type) => `${types.filter((other) => other === type).length} ${type}`,
+  );
+  return `the port lists ${counts.length === 0 ? 'no target' : counts.join(', ')}`;
+};
+
+/** The window labels of the pages the port lists; a page without one is told too. */
+export const labelsSaid = (labels: readonly unknown[]): string =>
+  `labels: ${labels.length === 0 ? 'none' : labels.map((label) => (typeof label === 'string' ? label : '(no label)')).join(', ')}`;
 
 export type Verdict = 'ok' | 'FAIL' | 'not run';
 export interface Outcome {

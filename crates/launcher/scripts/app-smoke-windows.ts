@@ -7,6 +7,13 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { setTimeout as pause } from 'node:timers/promises';
+import {
+  debuggingArgument,
+  errorSaid,
+  labelsSaid,
+  targetsSaid,
+  type PortPolicy,
+} from './app-smoke-checks.ts';
 
 const HELPER = path.join(import.meta.dirname, 'app-smoke.ps1');
 /** How long one answer of the helper or of a page may take. */
@@ -142,6 +149,21 @@ export class Desk {
     return isListed === true;
   }
 
+  /** Write the policy; an error, and no change, when the program has one or this is a PC. */
+  public async setPolicy({ program, argument }: PortPolicy): Promise<void> {
+    await this.#ask('set-policy', program, argument);
+  }
+
+  public async removePolicy({ program }: PortPolicy): Promise<void> {
+    await this.#ask('remove-policy', program);
+  }
+
+  /** Whether a WebView2 process that `pid` started has the port in its command line. */
+  public async portGiven(pid: number, port: number): Promise<string> {
+    const [answer] = await this.#ask('port-given', pid, debuggingArgument(port));
+    return String(answer);
+  }
+
   public async tree(pid: number): Promise<ListedProcess[]> {
     return (await this.#ask('tree', pid)) as ListedProcess[];
   }
@@ -191,6 +213,13 @@ export class StandIn {
   }
 }
 
+interface Target {
+  readonly type: string;
+  readonly webSocketDebuggerUrl: string;
+}
+/** The page that was looked for, or what was seen in its place. */
+type Look = { readonly page: Page } | { readonly page: null; readonly seen: string };
+
 /** One page of the program, over WebView2's debugging port. */
 export class Page {
   static async #connect(address: string): Promise<Page> {
@@ -199,11 +228,17 @@ export class Page {
     return new Page(socket);
   }
 
-  /** The page of the window `label`, or null while there is none. */
-  public static async find(port: number, label: string): Promise<Page | null> {
+  /** The page of the window `label`. None is no error: the program may still be starting. */
+  public static async find(port: number, label: string): Promise<Look> {
+    let targets: Target[];
     try {
       const response = await fetch(`http://127.0.0.1:${port}/json`);
-      const targets = (await response.json()) as { type: string; webSocketDebuggerUrl: string }[];
+      targets = (await response.json()) as Target[];
+    } catch (error: unknown) {
+      return { page: null, seen: `the request to the port failed: ${errorSaid(error)}` };
+    }
+    const listed = targetsSaid(targets.map((target) => target.type));
+    try {
       const pages = await Promise.all(
         targets
           .filter((target) => target.type === 'page')
@@ -216,9 +251,10 @@ export class Page {
       );
       const wanted = labels.indexOf(label);
       for (const [at, page] of pages.entries()) if (at !== wanted) page.close();
-      return pages[wanted] ?? null;
-    } catch {
-      return null; // The program is still starting, or a page is still loading.
+      const page = pages[wanted];
+      return page ? { page } : { page: null, seen: `${listed}; ${labelsSaid(labels)}` };
+    } catch (error: unknown) {
+      return { page: null, seen: `${listed}; reading a label failed: ${errorSaid(error)}` };
     }
   }
 
@@ -287,8 +323,17 @@ export const freePort = async (): Promise<number> => {
   return address.port;
 };
 
-/** Start the program under test. Not with `windowsHide`: that hides its first window too. */
-export const startProgram = (exe: string, port: number, tools: string): ChildProcess => {
+/**
+ * Start the program under test. Not with `windowsHide`: that hides its first window too.
+ * The port is told by the policy or else by the variable, never by both: WebView2's
+ * reference says the registry is read only while none of its variables exist.
+ */
+export const startProgram = (
+  exe: string,
+  port: number,
+  tools: string,
+  policy: PortPolicy | null,
+): ChildProcess => {
   // Only the stand-in for Claude, Node, and what Windows itself has.
   const system = path.win32.join(process.env['SystemRoot'] ?? String.raw`C:\Windows`, 'System32');
   const kept = Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH');
@@ -298,7 +343,7 @@ export const startProgram = (exe: string, port: number, tools: string): ChildPro
     env: {
       ...Object.fromEntries(kept),
       PATH: [tools, path.dirname(process.execPath), system].join(';'),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      ...(policy === null && { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: debuggingArgument(port) }),
     },
   });
 };

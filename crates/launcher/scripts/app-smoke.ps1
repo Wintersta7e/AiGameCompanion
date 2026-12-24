@@ -7,6 +7,7 @@
 #
 # A key is sent only while the process it is meant for owns the foreground, and
 # a process is ended only while its id still has the start time that was listed.
+# The registry is written only on a runner that GitHub hosts.
 param([switch]$Window)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
@@ -172,6 +173,43 @@ function Get-Alive($Listed) {
 	$Listed | Where-Object { $now["$($_.id)"] -eq $_.born }
 }
 
+# Whether a WebView2 process under $Root has $Argument in its command line. Only
+# the answer leaves this function, never a command line.
+function Test-Argument([int64]$Root, [string]$Argument) {
+	$ids = @(Get-Tree $Root | Where-Object { $_.name -eq 'msedgewebview2.exe' } | ForEach-Object { $_.id })
+	if ($ids.Count -eq 0) { return 'no such process' }
+	$lines = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -Property ProcessId, CommandLine |
+			Where-Object { $ids -contains [int64]$_.ProcessId -and $_.CommandLine } |
+			ForEach-Object { $_.CommandLine })
+	if ($lines.Count -eq 0) { return 'not readable' }
+	if (@($lines -match "$([regex]::Escape($Argument))(?!\d)").Count -gt 0) { 'yes' } else { 'no' }
+}
+
+function Assert-HostedRunner {
+	if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+		throw 'a policy is written only on a hosted runner'
+	}
+}
+
+# The value is a string named after the program's file.
+$policyKey = 'SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+function Set-Policy([string]$Program, [string]$Argument) {
+	Assert-HostedRunner
+	$machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+	$key = $machine.CreateSubKey($policyKey)
+	if ($key.GetValueNames() -contains $Program) { throw "a policy for $Program exists already in HKLM\$policyKey" }
+	$key.SetValue($Program, $Argument, 'String')
+	$key.Dispose()
+}
+
+function Remove-Policy([string]$Program) {
+	Assert-HostedRunner
+	$machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+	$key = $machine.OpenSubKey($policyKey, $true)
+	$key.DeleteValue($Program)
+	$key.Dispose()
+}
+
 $keyCodes = @{ ctrl = 0x11; shift = 0x10; enter = 0x0D }
 function Get-KeyCodes([string]$Chord) {
 	foreach ($key in $Chord -split '\+') {
@@ -209,6 +247,9 @@ function Invoke-Request($Request) {
 		'graphics' { [Smoke]::Graphics() }
 		'picture' { Save-Picture $Request[1] }
 		'autostart' { Test-Autostart $Request[1] }
+		'set-policy' { Set-Policy $Request[1] $Request[2] }
+		'remove-policy' { Remove-Policy $Request[1] }
+		'port-given' { Test-Argument $Request[1] $Request[2] }
 		'tree' { Get-Tree $Request[1] }
 		'alive' { Get-Alive $Request[1] }
 		'end' { foreach ($process in Get-Alive $Request[1]) { Stop-Process -Id $process.id -Force -ErrorAction SilentlyContinue } }
