@@ -18,6 +18,7 @@
 
   const VERSION = 'v2.2.2'; // keep in sync with tauri.conf.json "version"
   const KEY_URL = 'https://aistudio.google.com/apikey';
+  const GEMINI_TERMS_URL = 'https://aistudio.google.com/docs/terms';
   // Gemini models offered by name; anything else is entered as Custom.
   const MODEL_PRESETS = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 
@@ -270,6 +271,32 @@
 
 <svelte:window onkeydown={onKeydown} />
 
+{#snippet webLink(label: string, url: string)}
+  <button
+    style="color: var(--color-accent-text);"
+    class="flex items-center gap-1 text-[13px] cursor-pointer"
+    onclick={() => {
+      openLink(url);
+    }}
+    type="button"
+  >
+    {label}
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="10"
+      stroke="currentColor"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      stroke-width="1.4"
+      viewBox="0 0 10 10"
+      width="10"
+    >
+      <path d="M2 8 8 2M3.2 2H8v4.8" />
+    </svg>
+  </button>
+{/snippet}
+
 {#if open}
   <!-- svelte-ignore a11y_interactive_supports_focus (the backdrop closes on click and Escape is handled on the window, so the container takes no tabindex) -->
   <div
@@ -440,29 +467,19 @@
                 <span class="text-[12.5px] text-t-lo">
                   stored locally · sent only to Google{keySaving ? ' · saving…' : ''}
                 </span>
-                <button
-                  style="color: var(--color-accent-text);"
-                  class="flex items-center gap-1 text-[13px] cursor-pointer"
-                  onclick={() => {
-                    openLink(KEY_URL);
-                  }}
-                  type="button"
-                >
-                  Get a key
-                  <svg
-                    aria-hidden="true"
-                    fill="none"
-                    height="10"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="1.4"
-                    viewBox="0 0 10 10"
-                    width="10"
-                  >
-                    <path d="M2 8 8 2M3.2 2H8v4.8" />
-                  </svg>
-                </button>
+                {@render webLink('Get a key', KEY_URL)}
+              </div>
+              <div class="mt-3 text-[13px] text-t-mid leading-relaxed">
+                <p>
+                  You must be 18 or older to use the Gemini API. On the free tier, Google may use
+                  what you send to improve its products, and people may read it. Do not send
+                  anything personal.
+                </p>
+                <p class="mt-1">
+                  In the European Economic Area, Switzerland and the UK, Google asks for a key with
+                  billing.
+                </p>
+                <div class="mt-1">{@render webLink("Google's terms", GEMINI_TERMS_URL)}</div>
               </div>
               <div class="text-[13.5px] text-t-mid mt-3 mb-1.5">Model</div>
               <select
@@ -716,6 +733,16 @@
                 <span class="text-[14px] text-t-mid">Capture backend</span>
                 <span class="text-[12.5px] text-t-lo">Windows.Graphics.Capture</span>
               </div>
+            </div>
+            <div class="mb-4 text-[13.5px] text-t-mid leading-relaxed">
+              <p>
+                AI Game Companion is open source under the MIT license. THIRD-PARTY-NOTICES.txt
+                beside the program lists the licenses of the parts it is built from.
+              </p>
+              <p class="mt-2">
+                This is an independent project. It is not affiliated with Google, Anthropic, OpenAI,
+                Steam or Epic Games.
+              </p>
             </div>
             <div class="flex gap-[10px]">
               <button
