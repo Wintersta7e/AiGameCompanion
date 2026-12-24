@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerCommands, emitEvent } from '../test-support/mount.ts';
 
-const backend = { savedProvider: '' };
+const backend = { savedProvider: '', codex: true, clisChecked: true };
 answerCommands((cmd, args) => {
   switch (cmd) {
     case 'get_settings':
@@ -14,7 +14,8 @@ answerCommands((cmd, args) => {
       return {
         gemini: true,
         claude: true,
-        openai: true,
+        openai: backend.codex,
+        clis_checked: backend.clisChecked,
         gemini_model: 'm',
         claude_model: '',
         openai_model: '',
@@ -28,6 +29,21 @@ const store = (await import(
   new URL('companion.svelte.ts', import.meta.url).href
 )) as typeof import('./companion.svelte.ts');
 store.followProviderChanges();
+
+void test('companion store: no provider is missing before the CLIs were looked for', async () => {
+  assert.equal(store.getProviderState('gemini'), 'checking', 'no answer has arrived yet');
+  Object.assign(backend, { codex: false, clisChecked: false });
+  await store.refreshAvailability();
+  assert.equal(store.getProviderState('gemini'), 'ready');
+  assert.equal(store.getProviderState('openai'), 'checking');
+
+  backend.clisChecked = true;
+  await emitEvent('providers-changed', null);
+  assert.equal(store.getProviderState('openai'), 'missing');
+  backend.codex = true;
+  await emitEvent('providers-changed', null);
+  assert.equal(store.getProviderState('openai'), 'ready');
+});
 
 void test('companion store: a saved pick gives way to a later choice made in the overlay', async () => {
   store.setProvider('claude');

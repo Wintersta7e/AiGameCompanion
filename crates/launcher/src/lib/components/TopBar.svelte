@@ -6,9 +6,11 @@
     PROVIDERS,
     getAvailability,
     getProvider,
+    getProviderState,
     refreshAvailability,
     setProvider,
     type Provider,
+    type ProviderState,
   } from '../stores/companion.svelte';
   import { formatHotkeyStatus } from '../utils/format';
 
@@ -24,6 +26,11 @@
   const providerKeys = Object.keys(PROVIDERS) as Provider[];
   // Which providers can answer; null until known, when no button is disabled.
   let availability = $derived(getAvailability());
+  const WHY_OFF: Record<ProviderState, string | undefined> = {
+    ready: undefined,
+    checking: 'Checking…',
+    missing: 'Not set up yet. Open Settings to add it.',
+  };
 
   onMount(() => {
     void refreshAvailability();
@@ -153,7 +160,7 @@
           onmouseleave={(e) => {
             if (!active) (e.currentTarget as HTMLElement).style.color = 'var(--color-t-lo)';
           }}
-          title={avail ? undefined : 'Not available'}
+          title={avail ? undefined : WHY_OFF[getProviderState(key)]}
           type="button"
         >
           <span

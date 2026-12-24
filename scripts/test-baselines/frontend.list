@@ -31,8 +31,10 @@ Overlay: the translate hotkey focuses Translate and asks for its focus ring run
 Overlay: turning saving on while an answer streams keeps the answer on screen run
 SettingsModal: a key save that fails keeps the modal open with its error run
 SettingsModal: closing while the key saves waits for the save, then closes run
+SettingsModal: no CLI is called missing before anyone has looked for it run
 StatusBar: names the failed hotkeys, the version and the number of games run
 TopBar: a pick that could not be saved still holds run
+TopBar: a provider is called missing only once the CLIs were looked for run
 TopBar: a saved provider that cannot answer stays the choice run
 TopBar: the gear opens Settings run
 TopBar: with nothing chosen the first provider that can answer shows, unsaved run
@@ -43,6 +45,7 @@ afterSend: a shown shot becomes sent, anything else stays run
 chatNoticeText: a chat kept as a copy says what was left out and that a copy was kept run
 chatViewAction: a view replaces the chat only when its generation changed run
 companion store: a saved pick gives way to a later choice made in the overlay run
+companion store: no provider is missing before the CLIs were looked for run
 dominantAccent: fails when the cover has no vivid pixel or cannot be read run
 dominantAccent: the hue of the vivid pixels, the most saturated first run
 drawn: a stale id changes nothing run

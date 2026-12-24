@@ -5,7 +5,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { LauncherSettings } from '../settings';
+import type { LauncherSettings, ProviderAvailability } from '../settings';
 import { ownKeyOf } from '../utils/overlay-input';
 import { unsavedPick } from '../utils/pick';
 
@@ -50,6 +50,7 @@ let providerChosen = false;
 let models = $state<ModelNames>({ gemini_model: '', claude_model: '', openai_model: '' });
 // Which providers can answer; null until the backend has answered.
 let availability = $state<Record<Provider, boolean> | null>(null);
+let clisChecked = $state(false);
 
 // Same rule as the overlay: with nothing chosen, move off a provider that
 // cannot answer to the first one that can.
@@ -70,19 +71,33 @@ export function getAvailability(): Record<Provider, boolean> | null {
   return availability;
 }
 
+/** Whether a provider can answer; `checking` while that is not settled. */
+export type ProviderState = 'ready' | 'checking' | 'missing';
+
+/**
+ * The backend answers before it has looked for the CLIs, which can take 15 s.
+ * Until it has, no provider is missing: a working CLI may still turn up.
+ */
+export function getProviderState(p: Provider): ProviderState {
+  const canAnswer = availability?.[p] ?? false;
+  if (canAnswer) return 'ready';
+  return clisChecked ? 'missing' : 'checking';
+}
+
 /**
  * Re-read which providers can answer and the model each uses. CLI detection
  * finishes after startup, and Settings can change the Gemini model or key.
  */
 export async function refreshAvailability(): Promise<void> {
   try {
-    const a = await invoke<ModelNames & Record<Provider, boolean>>('available_providers');
+    const a = await invoke<ProviderAvailability>('available_providers');
     models = {
       gemini_model: a.gemini_model,
       claude_model: a.claude_model,
       openai_model: a.openai_model,
     };
     availability = { gemini: a.gemini, claude: a.claude, openai: a.openai };
+    clisChecked = a.clis_checked;
     showFirstAvailable();
   } catch (err: unknown) {
     console.error('Failed to read provider availability:', err);

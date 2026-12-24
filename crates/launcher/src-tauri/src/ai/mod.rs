@@ -170,15 +170,25 @@ impl SageEvent {
     }
 }
 
+/// What CLI detection has found, for the pages.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct CliDetection {
+    /// Whether a detection has ended. Before that a CLI that cannot serve is
+    /// one still being looked for, not a missing one.
+    pub clis_checked: bool,
+    /// Where each CLI was detected ("PATH" / "WSL" / "").
+    pub claude_where: String,
+    pub openai_where: String,
+}
+
 /// Which providers can currently serve a request.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ProviderAvailability {
     pub gemini: bool,
     pub claude: bool,
     pub openai: bool,
-    /// Where each CLI was detected ("PATH" / "WSL" / "").
-    pub claude_where: String,
-    pub openai_where: String,
+    #[serde(flatten)]
+    pub detection: CliDetection,
     /// The Gemini model a request names now.
     pub gemini_model: String,
     /// The Gemini model used when Settings names none.
@@ -394,6 +404,7 @@ pub(crate) fn gemini_presence() -> GeminiPresence {
 /// lanes, chat and translation.
 pub(crate) struct AiState {
     cli: Mutex<CliConfig>,
+    clis_checked: std::sync::atomic::AtomicBool,
     gemini: Mutex<GeminiPresence>,
     chat: Mutex<Option<Active>>,
     translate: Mutex<Option<Active>>,
@@ -403,6 +414,7 @@ impl Default for AiState {
     fn default() -> Self {
         Self {
             cli: Mutex::new(CliConfig::default()),
+            clis_checked: std::sync::atomic::AtomicBool::new(false),
             gemini: Mutex::new(GeminiPresence::default()),
             chat: Mutex::new(None),
             translate: Mutex::new(None),
@@ -414,6 +426,8 @@ impl AiState {
     /// Store the CLI availability detected on the background startup thread.
     pub(crate) fn set_cli(&self, cfg: CliConfig) {
         *self.cli.lock() = cfg;
+        self.clis_checked
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Store what `gemini_presence` read.
@@ -453,8 +467,11 @@ impl AiState {
             gemini: presence.key,
             claude: cli.claude.is_available(),
             openai: cli.codex.is_available(),
-            claude_where: cli.claude.location().to_owned(),
-            openai_where: cli.codex.location().to_owned(),
+            detection: CliDetection {
+                clis_checked: self.clis_checked.load(std::sync::atomic::Ordering::Acquire),
+                claude_where: cli.claude.location().to_owned(),
+                openai_where: cli.codex.location().to_owned(),
+            },
             gemini_model: gemini::resolve_model(settings_model, &presence.file_model),
             gemini_fallback_model: gemini::resolve_model("", &presence.file_model),
             claude_model: cli::DEFAULT_CLAUDE_MODEL.to_owned(),
@@ -1448,6 +1465,31 @@ mod tests {
         assert_eq!(announced.get(), 2);
     }
 
+    /// The pages call a CLI missing only once this says a detection ended.
+    #[test]
+    fn a_page_can_tell_a_missing_cli_from_one_not_looked_for_yet() {
+        let ai = AiState::default();
+        let checked = || serde_json::to_value(ai.availability("")).unwrap()["clis_checked"].clone();
+        assert_eq!(checked(), false);
+        let detect = |during: bool| {
+            ai.refresh_providers(
+                GeminiPresence::default(),
+                || {
+                    assert_eq!(checked(), during, "while the CLIs are probed");
+                    CliConfig::default()
+                },
+                || (),
+            );
+        };
+        detect(false);
+        assert_eq!(
+            checked(),
+            true,
+            "a detection that found nothing has ended too"
+        );
+        detect(true);
+    }
+
     /// A request that finishes inside the total limit keeps its answer; one
     /// still running at the limit ends with the timed-out message.
     #[tokio::test]
@@ -1902,7 +1944,7 @@ mod tests {
                 codex,
                 codex_workdir: String::new(),
             });
-            let found = ai.availability("");
+            let found = ai.availability("").detection;
             assert_eq!(
                 (found.claude_where.as_str(), found.openai_where.as_str()),
                 shown

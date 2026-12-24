@@ -9,3 +9,18 @@ export interface LauncherSettings {
   // Shown and switched only in the overlay; Save keeps the stored value.
   hints_first?: boolean;
 }
+
+/** What `available_providers` answers; mirrors Rust's `ProviderAvailability`. */
+export interface ProviderAvailability {
+  gemini: boolean;
+  claude: boolean;
+  openai: boolean;
+  /** False until the first CLI detection has ended: until then none is missing. */
+  clis_checked: boolean;
+  claude_where: string;
+  openai_where: string;
+  gemini_model: string;
+  gemini_fallback_model: string;
+  claude_model: string;
+  openai_model: string;
+}

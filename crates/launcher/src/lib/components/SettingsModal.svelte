@@ -1,25 +1,16 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import {
     PROVIDERS,
     getProvider,
     modelName,
     refreshAvailability,
     setProvider,
-    type ModelNames,
     type Provider,
   } from '../stores/companion.svelte';
-  import type { LauncherSettings } from '../settings';
+  import type { LauncherSettings, ProviderAvailability } from '../settings';
   import { openLink } from '../utils/links';
-
-  interface Availability extends ModelNames {
-    gemini: boolean;
-    claude: boolean;
-    openai: boolean;
-    claude_where: string;
-    openai_where: string;
-    gemini_fallback_model: string;
-  }
 
   let { open = $bindable(false) }: { open: boolean } = $props();
 
@@ -37,10 +28,11 @@
     gemini_model: '',
     save_chats: true,
   });
-  let availability = $state<Availability>({
+  let availability = $state<ProviderAvailability>({
     gemini: false,
     claude: false,
     openai: false,
+    clis_checked: false,
     claude_where: '',
     openai_where: '',
     gemini_model: '',
@@ -105,6 +97,14 @@
     },
   ];
 
+  async function loadAvailability() {
+    try {
+      availability = await invoke<ProviderAvailability>('available_providers');
+    } catch (e) {
+      console.error('availability load failed:', e);
+    }
+  }
+
   async function load() {
     try {
       settings = await invoke<LauncherSettings>('get_settings');
@@ -115,11 +115,7 @@
     const custom = saved !== '' && !MODEL_PRESETS.includes(saved);
     modelChoice = custom ? 'custom' : saved;
     customModel = custom ? saved : '';
-    try {
-      availability = await invoke<Availability>('available_providers');
-    } catch (e) {
-      console.error('availability load failed:', e);
-    }
+    await loadAvailability();
     try {
       failedHotkeys = await invoke<string[]>('hotkey_status');
     } catch (e) {
@@ -148,7 +144,7 @@
     keySaving = true;
     saveError = null;
     try {
-      availability = await invoke<Availability>('set_gemini_key', { key });
+      availability = await invoke<ProviderAvailability>('set_gemini_key', { key });
       geminiKey = '';
       revealKey = false;
     } catch (e) {
@@ -163,7 +159,7 @@
     rechecking = true;
     saveError = null;
     try {
-      availability = await invoke<Availability>('recheck_clis');
+      availability = await invoke<ProviderAvailability>('recheck_clis');
     } catch (e) {
       saveError = String(e);
     } finally {
@@ -217,6 +213,11 @@
     });
   }
 
+  /** What to say of a provider that cannot answer; the CLIs are looked for in the background. */
+  function absent(p: Provider, words: string): string {
+    return p === 'gemini' || availability.clis_checked ? words : 'Checking…';
+  }
+
   function pickProvider(p: Provider) {
     if (!availability[p]) return;
     setProvider(p);
@@ -247,6 +248,13 @@
     section = 'providers';
     deletionResult = '';
     void load();
+    // The look for the CLIs can end, or a key be saved, while this is open.
+    const following = listen('providers-changed', () => void loadAvailability());
+    return () => {
+      void following.then((stop) => {
+        stop();
+      });
+    };
   });
 
   function onBackdrop(e: MouseEvent) {
@@ -489,7 +497,7 @@
                 </div>
               </div>
               <span class="ml-auto pill {availability.claude ? 'ok' : 'off'}">
-                {availability.claude ? 'Detected' : 'Not found'}
+                {availability.claude ? 'Detected' : absent('claude', 'Not found')}
               </span>
             </div>
 
@@ -512,7 +520,7 @@
                 </div>
               </div>
               <span class="ml-auto pill {availability.openai ? 'ok' : 'off'}">
-                {availability.openai ? 'Detected' : 'Not found'}
+                {availability.openai ? 'Detected' : absent('openai', 'Not found')}
               </span>
             </div>
 
@@ -569,7 +577,7 @@
                   onclick={() => {
                     pickProvider(key);
                   }}
-                  title={avail ? '' : 'Not available'}
+                  title={avail ? '' : absent(key, 'Not available')}
                   type="button"
                 >
                   <span

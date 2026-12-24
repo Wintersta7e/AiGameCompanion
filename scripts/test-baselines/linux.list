@@ -107,6 +107,7 @@ ai::tests::a_cut_gemini_answer_is_an_error_and_is_not_saved run
 ai::tests::a_gemini_answer_is_shown_in_order_and_saved_as_shown run
 ai::tests::a_gemini_refusal_is_shown_and_saves_nothing run
 ai::tests::a_missing_gemini_key_is_the_answer run
+ai::tests::a_page_can_tell_a_missing_cli_from_one_not_looked_for_yet run
 ai::tests::a_recap_of_one_long_exchange_is_admitted run
 ai::tests::a_refused_translation_keeps_its_screenshot run
 ai::tests::a_request_names_its_own_providers_model run
