@@ -4,18 +4,34 @@
 use serde::{Deserialize, Serialize};
 
 use super::Provider;
+use crate::commands::settings::checked_link;
 
-/// Whether a request searches the web: never for a recap, which answers from
-/// the chat alone. No provider can search here yet, so a search request is
-/// refused with the text the overlay shows.
-pub(crate) fn search_gate(provider: Provider, search: bool, recap: bool) -> Result<bool, String> {
-    if !search || recap {
-        return Ok(false);
+/// Why a search is refused to a provider that cannot search, as the overlay
+/// shows it.
+pub(crate) const CANNOT_SEARCH: &str = "Search works with Claude and Codex.";
+
+/// Whether an answer of `provider` can draw on a web search.
+pub(crate) const fn can_search(provider: Provider) -> bool {
+    match provider {
+        Provider::Claude | Provider::Openai => true,
+        Provider::Gemini => false,
     }
-    Err(format!(
-        "{} can't search the web here. Turn off Search to ask without it.",
-        provider.label()
-    ))
+}
+
+/// Whether a request searches the web: only when asked to, and never for a
+/// recap, which answers from the chat alone.
+pub(crate) const fn search_gate(
+    provider: Provider,
+    search: bool,
+    recap: bool,
+) -> Result<bool, &'static str> {
+    if !search || recap {
+        Ok(false)
+    } else if can_search(provider) {
+        Ok(true)
+    } else {
+        Err(CANNOT_SEARCH)
+    }
 }
 
 /// Why the check of a CLI's stream stopped its request. A name in it is the
@@ -164,6 +180,139 @@ pub(crate) enum SearchNote {
 /// The largest search report kept with an answer, in bytes of compact JSON.
 pub(crate) const MAX_SEARCH_REPORT_BYTES: usize = 32 * 1024;
 
+/// How many queries, and how many pages, are kept of what one request's stream
+/// names. An address that cannot be read costs a log line, so this also bounds
+/// what a stream can write to the log.
+const MAX_FOUND: usize = 32;
+/// How much is kept of each text in them, in characters. No address this long
+/// is ever accepted, so one cut here is still refused.
+const MAX_FOUND_CHARS: usize = 4096;
+
+/// What a CLI's stream told of its web search, as it came.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct SearchFindings {
+    pub(super) queries: Vec<String>,
+    /// Title and address of each page.
+    pub(super) sources: Vec<(String, String)>,
+    pub(super) failed: bool,
+}
+
+impl SearchFindings {
+    pub(super) fn add_query(&mut self, query: &str) {
+        if self.queries.len() < MAX_FOUND {
+            self.queries.push(kept(query));
+        }
+    }
+
+    /// Take the `title` and `url` of `page`; one without an address is none.
+    pub(super) fn add_page(&mut self, page: &serde_json::Value) {
+        let text_of = |key| page.get(key).and_then(serde_json::Value::as_str);
+        let Some(url) = text_of("url") else {
+            return;
+        };
+        if self.sources.len() < MAX_FOUND {
+            let title = text_of("title").unwrap_or_default();
+            self.sources.push((kept(title), kept(url)));
+        }
+    }
+}
+
+fn kept(text: &str) -> String {
+    text.chars().take(MAX_FOUND_CHARS).collect()
+}
+
+/// The most queries and pages a report holds.
+const MAX_QUERIES: usize = 10;
+const MAX_SOURCES: usize = 8;
+/// The longest query or title in a report, in characters.
+const MAX_TEXT_CHARS: usize = 200;
+
+/// A reported text as one readable line.
+fn clean(text: &str) -> String {
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    text.trim().chars().take(MAX_TEXT_CHARS).collect()
+}
+
+/// The report of an answer: none if it was asked without search.
+pub(super) fn build_report(
+    search: bool,
+    hints: bool,
+    findings: &SearchFindings,
+) -> Option<SearchReport> {
+    if !search {
+        return None;
+    }
+    let mut queries = Vec::new();
+    for query in &findings.queries {
+        let query = clean(query);
+        if queries.len() < MAX_QUERIES && !query.is_empty() && !queries.contains(&query) {
+            queries.push(query);
+        }
+    }
+    let mut sources: Vec<SearchSource> = Vec::new();
+    for (title, address) in &findings.sources {
+        if sources.len() == MAX_SOURCES {
+            break;
+        }
+        // Checked again as stored, the form the app is asked to open.
+        let Ok(url) = checked_link(address).and_then(|url| checked_link(url.as_str())) else {
+            continue;
+        };
+        if sources.iter().any(|source| source.url == url.as_str()) {
+            continue;
+        }
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let title = clean(title);
+        sources.push(SearchSource {
+            title: if title.is_empty() {
+                host.clone()
+            } else {
+                title
+            },
+            url: url.into(),
+            host,
+        });
+    }
+    let report = SearchReport {
+        searched: !queries.is_empty() || !findings.sources.is_empty(),
+        queries,
+        sources,
+        suggestion_html: String::new(),
+        note: if findings.failed {
+            SearchNote::Failed
+        } else {
+            SearchNote::None
+        },
+        hints,
+    };
+    Some(fit(report, MAX_SEARCH_REPORT_BYTES))
+}
+
+/// `report` without its last pages, then its last queries, until its JSON is at
+/// most `limit` bytes. One that searched and has no page left says so.
+fn fit(mut report: SearchReport, limit: usize) -> SearchReport {
+    loop {
+        if report.searched && report.sources.is_empty() && report.note == SearchNote::None {
+            report.note = SearchNote::QueriesOnly;
+        }
+        let size = serde_json::to_vec(&report).map_or(0, |json| json.len());
+        if size <= limit || (report.sources.pop().is_none() && report.queries.pop().is_none()) {
+            return report;
+        }
+    }
+}
+
+/// The log line of a searching request's answer: counts, never a query, an
+/// address or a title.
+pub(super) fn search_line(request_id: u64, report: &SearchReport) -> String {
+    format!(
+        "Request {request_id}: search: queries {}, sources {}, searched {}",
+        report.queries.len(),
+        report.sources.len(),
+        if report.searched { "yes" } else { "no" }
+    )
+}
+
 /// What a saved answer drawn from a web search is sent again as, to a
 /// provider other than the one that searched.
 pub(crate) const OMITTED_ANSWER: &str = "[answer omitted]";
@@ -199,18 +348,15 @@ mod tests {
                 for recap in [false, true] {
                     let gate = search_gate(provider, search, recap);
                     println!("{provider:?}, search {search}, recap {recap}: {gate:?}");
-                    if search && !recap {
-                        let Err(text) = gate else {
-                            panic!("{provider:?} was let search");
-                        };
-                        assert!(text.contains(provider.label()), "{text}");
-                    } else {
-                        assert_eq!(
-                            gate,
-                            Ok(false),
-                            "{provider:?}, search {search}, recap {recap}"
-                        );
-                    }
+                    let expected = match provider {
+                        _ if !search || recap => Ok(false),
+                        Provider::Claude | Provider::Openai => Ok(true),
+                        Provider::Gemini => Err("Search works with Claude and Codex."),
+                    };
+                    assert_eq!(
+                        gate, expected,
+                        "{provider:?}, search {search}, recap {recap}"
+                    );
                 }
             }
         }
@@ -259,6 +405,225 @@ mod tests {
         assert_eq!(
             surface_line(7, 2, Some("WebSearch"), 1, "yolo"),
             "Request 7: Claude surface: tools 2 [WebSearch], MCP servers 1, mode other"
+        );
+    }
+
+    fn found(queries: &[&str], pages: &[(&str, &str)], failed: bool) -> SearchFindings {
+        SearchFindings {
+            queries: queries.iter().map(|query| (*query).to_owned()).collect(),
+            sources: pages
+                .iter()
+                .map(|(title, url)| ((*title).to_owned(), (*url).to_owned()))
+                .collect(),
+            failed,
+        }
+    }
+
+    fn built(findings: &SearchFindings) -> SearchReport {
+        let report = build_report(true, false, findings).expect("a search has a report");
+        println!("{report:?}");
+        report
+    }
+
+    const PAGE: (&str, &str) = ("Foo guide", "https://example.com/foo");
+
+    #[test]
+    fn only_an_answer_asked_with_search_has_a_report() {
+        let findings = found(&["foo"], &[PAGE], false);
+        assert_eq!(build_report(false, true, &findings), None);
+        for hints in [false, true] {
+            let nothing = build_report(true, hints, &SearchFindings::default());
+            let expected = SearchReport {
+                hints,
+                ..report(false, "")
+            };
+            assert_eq!(nothing, Some(expected), "no search is reported too");
+        }
+    }
+
+    #[test]
+    fn a_report_says_whether_the_search_found_anything() {
+        use SearchNote::{Failed, None, QueriesOnly};
+        let refused = ("Foo", "http://example.com/foo");
+        for (queries, pages, failed, searched, note) in [
+            (&["foo"][..], &[PAGE][..], false, true, None),
+            (&["foo"], &[], false, true, QueriesOnly),
+            (&[], &[PAGE], false, true, None),
+            (&[], &[refused], false, true, QueriesOnly),
+            (&[" \n"], &[], false, false, None),
+            (&["foo"], &[], true, true, Failed),
+            (&["foo"], &[PAGE], true, true, Failed),
+            (&[], &[], true, false, Failed),
+        ] {
+            let report = built(&found(queries, pages, failed));
+            assert_eq!(
+                (report.searched, report.note),
+                (searched, note),
+                "{queries:?} {pages:?} failed {failed}"
+            );
+            assert_eq!(report.suggestion_html, "");
+        }
+    }
+
+    #[test]
+    fn a_reports_queries_are_clean_and_few() {
+        let long = "x".repeat(300);
+        let raw = [
+            " foo\u{1b}\n boss ",
+            "",
+            "\t",
+            "foo boss",
+            "Foo boss",
+            &long,
+        ];
+        let report = built(&found(&raw, &[], false));
+        assert_eq!(report.queries, ["foo boss", "Foo boss", &"x".repeat(200)]);
+
+        let many: Vec<String> = (0..15).map(|n| format!("query {n}")).collect();
+        let twice: Vec<&str> = many.iter().chain(&many).map(String::as_str).collect();
+        let report = built(&found(&twice, &[], false));
+        assert_eq!(report.queries, many[..10], "the first ones, in order");
+    }
+
+    #[test]
+    fn a_reports_pages_are_links_the_app_opens() {
+        let long = format!("https://example.com/{}", "x".repeat(2048));
+        // Short as written, but each letter becomes six bytes of the address.
+        let grows = format!("https://example.com/{}", "\u{e9}".repeat(400));
+        let title = format!(" a\u{7}b {}", "x".repeat(300));
+        let report = built(&found(
+            &[],
+            &[
+                ("Plain", "http://example.com/foo"),
+                ("Script", "javascript:alert(1)"),
+                ("Address", "https://192.0.2.1/foo"),
+                ("Local", "https://localhost/foo"),
+                ("Login", "https://user:pass@example.com/foo"),
+                ("Long", &long),
+                ("Grows", &grows),
+                ("Nothing", ""),
+                (&title, "HTTPS://Example.COM/a b"),
+                ("Again", "https://example.com/a%20b"),
+                ("\n ", "https://www.example.org"),
+            ],
+            false,
+        ));
+        let source = |title: &str, url: &str, host: &str| SearchSource {
+            title: title.to_owned(),
+            url: url.to_owned(),
+            host: host.to_owned(),
+        };
+        let title = format!("ab {}", "x".repeat(197));
+        assert_eq!(
+            report.sources,
+            [
+                source(&title, "https://example.com/a%20b", "example.com"),
+                source(
+                    "www.example.org",
+                    "https://www.example.org/",
+                    "www.example.org"
+                ),
+            ]
+        );
+
+        let many: Vec<String> = (0..12)
+            .map(|n| format!("https://example.com/{n}"))
+            .collect();
+        let pages: Vec<(&str, &str)> = many.iter().map(|url| ("Foo", url.as_str())).collect();
+        let kept = built(&found(&[], &pages, false)).sources;
+        let kept: Vec<&str> = kept.iter().map(|source| source.url.as_str()).collect();
+        assert_eq!(kept, many[..8], "the first ones, in order");
+    }
+
+    /// Pages go before queries, the last one first, and a report that lost all
+    /// its pages says so.
+    #[test]
+    fn a_report_is_cut_to_its_limit() {
+        let size = |report: &SearchReport| serde_json::to_vec(report).unwrap().len();
+        // Everything as long as it may be: only then is a report too large.
+        let host = format!("{}example.com", format!("{}.", "x".repeat(57)).repeat(4));
+        let urls: Vec<String> = (0..8)
+            .map(|n| format!("https://{host}/{n}"))
+            .map(|start| format!("{start}{}", "x".repeat(2048 - start.len())))
+            .collect();
+        let wide = "\u{1f3ae}".repeat(200);
+        let pages: Vec<(&str, &str)> = urls
+            .iter()
+            .map(|url| (wide.as_str(), url.as_str()))
+            .collect();
+        let queries: Vec<String> = (0..10).map(|n| format!("{n}{wide}")).collect();
+        let queries: Vec<&str> = queries.iter().map(String::as_str).collect();
+        let report = built(&found(&queries, &pages, false));
+        assert!(
+            size(&report) <= MAX_SEARCH_REPORT_BYTES,
+            "{}",
+            size(&report)
+        );
+        assert_eq!(report.sources.len(), 7, "as many pages as fit");
+        assert_eq!(report.sources[0].url, urls[0]);
+        assert_eq!((report.queries.len(), report.note), (10, SearchNote::None));
+
+        let limit = size(&report) - 1;
+        assert_eq!(fit(report.clone(), limit).sources, report.sources[..6]);
+        let report = SearchReport {
+            queries: vec!["foo".to_owned(), "bar".to_owned()],
+            ..report
+        };
+        let bare = fit(report.clone(), 200);
+        assert_eq!(bare.queries, ["foo", "bar"], "queries go last");
+        assert_eq!(
+            (bare.sources.len(), bare.note),
+            (0, SearchNote::QueriesOnly)
+        );
+        let limit = size(&bare) - 1;
+        assert_eq!(fit(report.clone(), limit).queries, ["foo"]);
+        assert_eq!(fit(report, 0).queries, [""; 0], "it ends at nothing");
+    }
+
+    /// A stream can name any number of pages, of any length.
+    #[test]
+    fn findings_are_bounded() {
+        let mut findings = SearchFindings::default();
+        let long = "x".repeat(10_000);
+        let page = |title: &str, url: &str| serde_json::json!({ "title": title, "url": url });
+        findings.add_page(&serde_json::json!({ "title": "no address" }));
+        findings.add_page(&serde_json::json!("no page"));
+        assert_eq!(findings, SearchFindings::default());
+        findings.add_page(&page(&long, &format!("https://example.com/{long}")));
+        findings.add_page(&serde_json::json!({ "url": "https://example.com/untitled" }));
+        findings.add_query(&long);
+        for n in 0..1000 {
+            findings.add_query(&format!("query {n}"));
+            findings.add_page(&page("Foo", &format!("no address {n}")));
+        }
+        assert_eq!((findings.queries.len(), findings.sources.len()), (32, 32));
+        assert_eq!(findings.queries[0].len(), 4096);
+        assert_eq!(findings.queries[1], "query 0", "the first ones are kept");
+        let (title, url) = &findings.sources[0];
+        assert_eq!((title.len(), url.len()), (4096, 4096));
+        let report = built(&findings);
+        let kept: Vec<&str> = report
+            .sources
+            .iter()
+            .map(|page| page.url.as_str())
+            .collect();
+        assert_eq!(
+            kept,
+            ["https://example.com/untitled"],
+            "a cut address is none"
+        );
+    }
+
+    #[test]
+    fn the_search_line_holds_only_counts() {
+        let searched = built(&found(&["SECRET-QUERY", "foo"], &[PAGE], false));
+        assert_eq!(
+            search_line(7, &searched),
+            "Request 7: search: queries 2, sources 1, searched yes"
+        );
+        assert_eq!(
+            search_line(8, &report(false, "")),
+            "Request 8: search: queries 0, sources 0, searched no"
         );
     }
 

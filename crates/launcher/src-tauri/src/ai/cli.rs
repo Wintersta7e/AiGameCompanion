@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use super::ChatMessage;
-use super::search::{Guard, guard_line, surface_line, unknown_step_line};
+use super::search::{Guard, SearchFindings, guard_line, surface_line, unknown_step_line};
 
 /// Default Claude model when the user has not configured one. Codex ignores the
 /// model (that CLI rejects an explicit `-m`), so no default is needed there.
@@ -162,6 +162,11 @@ trait StreamParser: Send {
     /// `clean` if it exited well; none leaves the verdict to the exit, the
     /// text that arrived and stderr.
     fn end(&mut self, clean: bool) -> Option<String>;
+
+    /// What the request's web search found, once stdout has ended.
+    fn found(&mut self) -> SearchFindings {
+        SearchFindings::default()
+    }
 }
 
 /// The WSL user's home directory, resolved once per run.
@@ -808,6 +813,8 @@ fn build_codex_input(system_prompt: &str, messages: &[ChatMessage]) -> String {
 const CLAUDE_SEARCH: &str = "WebSearch";
 /// The step `CLAUDE_SEARCH` itself takes at the provider.
 const CLAUDE_SEARCH_STEP: &str = "web_search";
+/// How Claude's search begins the sentence that stands in for its pages.
+const CLAUDE_SEARCH_FAILED: &str = "Web search error:";
 /// The permission mode every Claude request asks for.
 const CLAUDE_MODE: &str = "dontAsk";
 
@@ -831,16 +838,18 @@ struct ClaudeParser {
     shown: bool,
     /// A new message began after it.
     apart: bool,
+    found: SearchFindings,
 }
 
 impl ClaudeParser {
-    const fn new(request_id: u64, search: bool) -> Self {
+    fn new(request_id: u64, search: bool) -> Self {
         Self {
             request_id,
             search,
             heard: Heard::Nothing,
             shown: false,
             apart: false,
+            found: SearchFindings::default(),
         }
     }
 
@@ -899,6 +908,36 @@ impl ClaudeParser {
             .map(|name| name.unwrap_or_default().to_owned())
     }
 
+    /// Keep what a whole frame tells of the search: the query Claude asked for,
+    /// or the pages it was given. A failed search mostly comes as a sentence
+    /// among the results.
+    fn note_search(&mut self, frame: &serde_json::Value) {
+        use serde_json::Value;
+        let list = |path| {
+            let list = frame.pointer(path).and_then(Value::as_array);
+            list.into_iter().flatten()
+        };
+        for block in list("/message/content") {
+            let is = |key, word| block.get(key).and_then(Value::as_str) == Some(word);
+            if is("type", "tool_use") && is("name", CLAUDE_SEARCH) {
+                if let Some(query) = block.pointer("/input/query").and_then(Value::as_str) {
+                    self.found.add_query(query);
+                }
+            } else if block.get("is_error").and_then(Value::as_bool) == Some(true) {
+                self.found.failed = true;
+            }
+        }
+        for result in list("/tool_use_result/results") {
+            if let Some(text) = result.as_str() {
+                self.found.failed |= text.starts_with(CLAUDE_SEARCH_FAILED);
+            }
+            let pages = result.get("content").and_then(Value::as_array);
+            for page in pages.into_iter().flatten() {
+                self.found.add_page(page);
+            }
+        }
+    }
+
     /// The answer text of a `stream_event` frame. A searching answer comes in
     /// several messages, which start their own paragraph.
     fn text(&mut self, frame: &serde_json::Value) -> Option<Parsed> {
@@ -950,17 +989,27 @@ impl StreamParser for ClaudeParser {
         if let Some(tool) = self.unasked_tool(&frame, nested) {
             return Some(Parsed::Error(self.stop(&Guard::Tool(tool))));
         }
-        if kind == "stream_event" && !nested {
-            self.text(&frame)
-        } else {
-            None
+        // A nested step repeats what the search itself reports.
+        if nested {
+            return None;
         }
+        if kind == "stream_event" {
+            return self.text(&frame);
+        }
+        if self.search {
+            self.note_search(&frame);
+        }
+        None
     }
 
     fn end(&mut self, clean: bool) -> Option<String> {
         // One that failed says why on stderr; one that said nothing at all is
         // told apart by the caller.
         (clean && self.heard == Heard::Frames).then(|| self.stop(&Guard::NoInit))
+    }
+
+    fn found(&mut self) -> SearchFindings {
+        std::mem::take(&mut self.found)
     }
 }
 
@@ -1081,10 +1130,11 @@ struct CodexParser {
     error: Option<String>,
     /// An unknown step was logged.
     told: bool,
+    found: SearchFindings,
 }
 
 impl CodexParser {
-    const fn new(request_id: u64, search: bool) -> Self {
+    fn new(request_id: u64, search: bool) -> Self {
         Self {
             request_id,
             search,
@@ -1092,6 +1142,7 @@ impl CodexParser {
             answered: false,
             error: None,
             told: false,
+            found: SearchFindings::default(),
         }
     }
 
@@ -1119,6 +1170,24 @@ impl CodexParser {
         }
     }
 
+    /// Keep what a finished search tells. The `query` of a step that opened or
+    /// read a page is its address, and that of several queries only the first.
+    fn note_search(&mut self, item: &serde_json::Value) {
+        use serde_json::Value;
+        let list = |path| {
+            let list = item.pointer(path).and_then(Value::as_array);
+            list.into_iter().flatten()
+        };
+        let text_of = |path| item.pointer(path).and_then(Value::as_str);
+        let mut queries = list("/action/queries").filter_map(Value::as_str).peekable();
+        if queries.peek().is_some() {
+            queries.for_each(|query| self.found.add_query(query));
+        } else if !matches!(text_of("/action/type"), Some("open_page" | "find_in_page")) {
+            self.found.add_query(text_of("/query").unwrap_or_default());
+        }
+        list("/results").for_each(|page| self.found.add_page(page));
+    }
+
     /// A step, read loosely: its other fields differ between versions, and one
     /// version writes `id` twice.
     fn item(&mut self, item: &serde_json::Value, completed: bool) -> Option<Parsed> {
@@ -1139,6 +1208,13 @@ impl CodexParser {
         }
         if kind == "agent_message" && completed {
             self.message = item.get("text").and_then(Value::as_str).map(str::to_owned);
+        }
+        if kind == CODEX_SEARCH && completed {
+            self.note_search(item);
+        }
+        if kind == CODEX_TOOL && completed {
+            let tool = item.get("tool").and_then(Value::as_str);
+            self.found.failed |= tool == Some(CODEX_SEARCH_TOOL);
         }
         let known = [CODEX_SEARCH, CODEX_TOOL].contains(&kind) || CODEX_HARMLESS.contains(&kind);
         if !self.told && !known {
@@ -1180,6 +1256,10 @@ impl StreamParser for CodexParser {
             return None;
         }
         self.error.take().map(|reason| self.failed(&reason))
+    }
+
+    fn found(&mut self) -> SearchFindings {
+        std::mem::take(&mut self.found)
     }
 }
 
@@ -1459,7 +1539,7 @@ pub(super) async fn stream_claude<F>(
     screenshot: Option<&str>,
     files_dir: Option<&std::path::Path>,
     on_chunk: F,
-) -> Result<(), String>
+) -> Result<SearchFindings, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
@@ -1474,11 +1554,13 @@ where
         let claude = claude_wsl_script(model, system_prompt, clis.search);
         return run_in_wsl(&claude, None, files_dir, run, on_chunk, parser)
             .await?
-            .outcome("Claude");
+            .answered("Claude");
     }
     let mut cmd = Command::from((clis.native)("claude"));
     cmd.args(claude_args(model, system_prompt, clis.search));
-    run_cli(&mut cmd, run, on_chunk, parser).await
+    run_to_end(&mut cmd, run, on_chunk, parser)
+        .await?
+        .answered("Claude")
 }
 
 /// Run `cli`, a command line with each word quoted, inside WSL through
@@ -1535,7 +1617,7 @@ pub(super) async fn stream_codex<F>(
     shots_dir: Option<&std::path::Path>,
     png: Option<&[u8]>,
     mut on_chunk: F,
-) -> Result<(), String>
+) -> Result<SearchFindings, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
@@ -1567,7 +1649,7 @@ where
             .refused_switch()
             .filter(|name| !refused.contains(name))
         else {
-            break ended.outcome("Codex");
+            break ended.answered("Codex");
         };
         if clis.refused.add(name) {
             tracing::warn!("Codex does not know the setting {name}; leaving it out from now on");
@@ -1639,9 +1721,16 @@ struct Ended {
     streamed: Streamed,
     stderr_tail: Vec<String>,
     stderr_lines: usize,
+    found: SearchFindings,
 }
 
 impl Ended {
+    /// What the web search of the CLI `label` found, unless the request failed.
+    fn answered(mut self, label: &str) -> Result<SearchFindings, String> {
+        let found = std::mem::take(&mut self.found);
+        self.outcome(label).map(|()| found)
+    }
+
     /// The request's result, for the CLI `label`.
     fn outcome(self, label: &str) -> Result<(), String> {
         if let Some(message) = self.reported {
@@ -1666,21 +1755,6 @@ impl Ended {
             None
         }
     }
-}
-
-/// `run_to_end`, then the request's result.
-async fn run_cli<F, P>(
-    cmd: &mut Command,
-    run: CliRun<'_>,
-    on_chunk: F,
-    parser: P,
-) -> Result<(), String>
-where
-    F: FnMut(String) -> Result<(), String> + Send,
-    P: StreamParser,
-{
-    let label = run.label;
-    run_to_end(cmd, run, on_chunk, parser).await?.outcome(label)
 }
 
 /// Spawn a CLI child, write `input` to stdin, and stream parsed stdout lines to
@@ -1791,6 +1865,7 @@ where
         streamed,
         stderr_tail,
         stderr_lines,
+        found: parser.found(),
     })
 }
 
@@ -2176,6 +2251,21 @@ pub(super) mod tests {
         }
     }
 
+    /// `run_to_end`, then the request's result.
+    async fn run_cli<F, P>(
+        cmd: &mut Command,
+        run: CliRun<'_>,
+        on_chunk: F,
+        parser: P,
+    ) -> Result<(), String>
+    where
+        F: FnMut(String) -> Result<(), String> + Send,
+        P: StreamParser,
+    {
+        let label = run.label;
+        run_to_end(cmd, run, on_chunk, parser).await?.outcome(label)
+    }
+
     /// The events of a Codex answer with one message, `text`.
     fn codex_answer(text: &str) -> [String; 4] {
         [
@@ -2479,7 +2569,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
             },
         )
         .await;
-        (result, chunks.concat())
+        (result.map(drop), chunks.concat())
     }
 
     /// The temp files a request left in the fake's `files` folder.
@@ -2924,8 +3014,10 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
 
     #[test]
     fn system_prompt_reaches_the_clis_unchanged() {
-        let prompt =
-            crate::ai::prompt::assemble(crate::ai::prompt::PromptKind::Chat { hints: true });
+        let prompt = crate::ai::prompt::assemble(crate::ai::prompt::PromptKind::Chat {
+            hints: true,
+            search: true,
+        });
         println!("system prompt: {} bytes", prompt.len());
         let codex = build_codex_input(&prompt, &[msg("user", "Where now?")]);
         assert!(
@@ -3604,6 +3696,17 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
         search: bool,
         lines: &[&str],
     ) -> (Result<(), String>, String) {
+        let (result, shown) = findings_typing(cli, mode, search, lines).await;
+        (result.map(drop), shown)
+    }
+
+    /// `ask_typing`, with what the search found.
+    async fn findings_typing(
+        cli: &str,
+        mode: CliMode,
+        search: bool,
+        lines: &[&str],
+    ) -> (Result<SearchFindings, String>, String) {
         // Two tests may ask at the same time.
         static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let asked = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3828,7 +3931,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
                 0,
                 "a file is left"
             );
-            (result, shown)
+            (result.map(drop), shown)
         }
 
         /// The settings each start got turned off, one list per start.
@@ -4058,6 +4161,132 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
         assert_eq!(shown(false, &plain), "Go north.");
     }
 
+    /// What `lines` tell of a search, and that they end no request.
+    fn findings_of(mut parser: impl StreamParser, lines: &[&str]) -> SearchFindings {
+        for line in lines {
+            let parsed = parser.line(line);
+            assert!(!matches!(parsed, Some(Parsed::Error(_))), "{line}");
+        }
+        let found = parser.found();
+        println!("{found:?}");
+        found
+    }
+
+    fn found(queries: &[&str], pages: &[(&str, &str)], failed: bool) -> SearchFindings {
+        SearchFindings {
+            queries: queries.iter().map(|query| (*query).to_owned()).collect(),
+            sources: pages
+                .iter()
+                .map(|(title, url)| ((*title).to_owned(), (*url).to_owned()))
+                .collect(),
+            failed,
+        }
+    }
+
+    const GUIDE: (&str, &str) = ("Foo guide", "https://example.com/foo");
+    const WIKI: (&str, &str) = ("Foo wiki", "https://example.org/wiki/foo");
+
+    #[test]
+    fn claude_tells_what_it_searched() {
+        let claude =
+            |search: bool, lines: &[&str]| findings_of(ClaudeParser::new(1, search), lines);
+        let (asked, result) = (CLAUDE_SEARCHED[5], CLAUDE_SEARCHED[6]);
+        let both = found(&["foo boss weakness"], &[GUIDE, WIKI], false);
+        assert_eq!(claude(true, &CLAUDE_SEARCHED), both);
+
+        // A nested step repeats what the search itself reports.
+        let nested = |line: &str| {
+            line.replace(
+                "\"parent_tool_use_id\":null",
+                "\"parent_tool_use_id\":\"toolu_1\"",
+            )
+        };
+        let nested_step = nested(asked).replace("WebSearch", "web_search");
+        let lines = [SEARCH_INIT, &nested_step, &nested(result)];
+        assert_eq!(claude(true, &lines), SearchFindings::default());
+
+        let unasked = claude(false, &[CLAUDE_INIT, result]);
+        assert_eq!(unasked, SearchFindings::default(), "nobody asked for it");
+
+        let failed = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"Web search results"}]},"parent_tool_use_id":null,"tool_use_result":{"query":"foo boss weakness","results":["Web search error: unavailable","I could not search."],"searchCount":0}}"#;
+        let refused = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","is_error":true,"content":"no"}]},"parent_tool_use_id":null,"tool_use_result":"Error: no"}"#;
+        for line in [failed, refused] {
+            assert_eq!(
+                claude(true, &[SEARCH_INIT, asked, line]),
+                found(&["foo boss weakness"], &[], true),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_tells_what_it_searched() {
+        let codex = |search: bool, lines: &[&str]| findings_of(CodexParser::new(1, search), lines);
+        for lines in CODEX_SEARCHED {
+            let once = found(&["foo boss weakness"], &[GUIDE], false);
+            assert_eq!(codex(true, lines), once);
+        }
+        let started = CODEX_SEARCHED[0][2].replace("item.completed", "item.started");
+        assert_eq!(codex(true, &[&started]), SearchFindings::default());
+
+        // A search that failed before it began has no step of its own.
+        for (step, failed) in [("item.completed", true), ("item.started", false)] {
+            let line = format!(
+                r#"{{"type":"{step}","item":{{"type":"tool_call","tool":"webrun","query":"foo"}}}}"#
+            );
+            assert_eq!(codex(true, &[&line]), found(&[], &[], failed), "{line}");
+        }
+        let script = r#"{"type":"item.completed","item":{"type":"tool_call","tool":"exec"}}"#;
+        assert_eq!(codex(true, &[script]), SearchFindings::default());
+
+        // What a step reports as its query is an address, or a part of one
+        // query, unless it is a plain search.
+        for (query, action, queries) in [
+            (
+                "https://example.com/foo",
+                r#"{"type":"open_page","url":"https://example.com/foo"}"#,
+                &[][..],
+            ),
+            (
+                "'fire' in https://example.com/foo",
+                r#"{"type":"find_in_page","url":"https://example.com/foo","pattern":"fire"}"#,
+                &[],
+            ),
+            (
+                "foo boss ...",
+                r#"{"type":"search","queries":["foo boss","foo fire"]}"#,
+                &["foo boss", "foo fire"],
+            ),
+            (
+                "foo",
+                r#"{"type":"search","query":"foo","queries":[]}"#,
+                &["foo"],
+            ),
+        ] {
+            let line = format!(
+                r#"{{"type":"item.completed","item":{{"type":"web_search","query":"{query}","action":{action}}}}}"#
+            );
+            assert_eq!(codex(true, &[&line]), found(queries, &[], false), "{line}");
+        }
+    }
+
+    /// What a CLI found reaches the caller with the answer, however the CLI is
+    /// installed.
+    #[tokio::test]
+    async fn a_searched_answer_brings_what_was_found() {
+        let codex = [CODEX_SEARCHED[1], &[CODEX_DONE]].concat();
+        for mode in BOTH_MODES {
+            let (result, shown) = findings_typing("claude", mode, true, &CLAUDE_SEARCHED).await;
+            let both = found(&["foo boss weakness"], &[GUIDE, WIKI], false);
+            assert_eq!(result, Ok(both));
+            assert_eq!(shown, "I will look that up.\n\nGo north.");
+
+            let (result, shown) = findings_typing("codex", mode, true, &codex).await;
+            let one = found(&["foo boss weakness"], &[GUIDE], false);
+            assert_eq!((result, shown.as_str()), (Ok(one), "Go north."));
+        }
+    }
+
     /// Whatever Claude does that the request did not ask for ends it, with a
     /// text that names it.
     #[test]
@@ -4250,7 +4479,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
 
     #[cfg(unix)]
     #[derive(Clone, Default)]
-    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    pub(in crate::ai) struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
     #[cfg(unix)]
     impl std::io::Write for LogBuf {
@@ -4268,7 +4497,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
 
     #[cfg(unix)]
     impl LogBuf {
-        fn text(&self) -> String {
+        pub(in crate::ai) fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
     }
@@ -4279,7 +4508,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"T
     /// back empty in 3 of 5 full runs). Each test uses a label no other test
     /// uses, which keeps the other tests' lines out of its assertions.
     #[cfg(unix)]
-    fn captured_log() -> LogBuf {
+    pub(in crate::ai) fn captured_log() -> LogBuf {
         static LOG: std::sync::OnceLock<LogBuf> = std::sync::OnceLock::new();
         LOG.get_or_init(|| {
             let buf = LogBuf::default();

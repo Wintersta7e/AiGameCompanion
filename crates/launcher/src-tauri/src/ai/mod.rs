@@ -25,7 +25,7 @@ use crate::chat_store::{ChatStore, SaveState, SavedExchange};
 use crate::overlay::{GameInfo, Identity, identity_text};
 use crate::shots::{ShotSlot, ShotStore};
 use crate::state::AppState;
-use search::SearchReport;
+use search::{SearchFindings, SearchReport};
 
 pub(crate) use cli::{CliConfig, detect_all, sweep_shots};
 
@@ -582,11 +582,8 @@ pub(crate) fn admit_chat(
     if args.recap && snapshot.exchanges == 0 {
         return Err(refuse(RefusalCode::NothingToRecap, NOTHING_TO_RECAP));
     }
-    let search =
-        search::search_gate(args.provider, args.search, args.recap).map_err(|message| Refusal {
-            code: RefusalCode::SearchUnavailable,
-            message,
-        })?;
+    let search = search::search_gate(args.provider, args.search, args.recap)
+        .map_err(|message| refuse(RefusalCode::SearchUnavailable, message))?;
     if args.recap && args.shot_id.is_some() {
         return Err(refuse(RefusalCode::ScreenshotUnavailable, RECAP_NO_SHOT));
     }
@@ -768,8 +765,7 @@ async fn run<R: tauri::Runtime>(
         recap,
         effective,
     } = kind;
-    let (system_prompt, messages) =
-        chat_payload(&target, tail, question.clone(), recap, effective.hints);
+    let (system_prompt, messages) = chat_payload(&target, tail, question.clone(), recap, effective);
     // Read shared state up front so no state guard is held across an await.
     let (cli_cfg, model) = {
         let ai = app.state::<AiState>();
@@ -830,11 +826,12 @@ async fn run<R: tauri::Runtime>(
 
     let streamed = async {
         match tokio::join!(producer, consumer) {
-            (Ok(()), Ok(answer)) => (Ok(()), answer),
-            (Err(message), _) | (Ok(()), Err(message)) => (Err(message), String::new()),
+            (Ok(found), Ok(answer)) => (Ok(found), answer),
+            (Err(message), _) | (Ok(_), Err(message)) => (Err(message), String::new()),
         }
     };
-    let (result, answer) = within_total(streamed, REQUEST_TOTAL_TIMEOUT).await;
+    // Boxed: the future is large.
+    let (result, answer) = within_total(Box::pin(streamed), REQUEST_TOTAL_TIMEOUT).await;
 
     release_in(&app.state::<AiState>().chat, head.request_id);
     let saved = SaveTo {
@@ -842,8 +839,21 @@ async fn run<R: tauri::Runtime>(
         clear_generation,
         draft,
     };
-    let event = finish_on_pool(&app, head, result.map(|()| None), answer, saved).await;
+    let outcome = result.map(|found| logged_report(head.request_id, &effective, &found));
+    let event = finish_on_pool(&app, head, outcome, answer, saved).await;
     crate::util::log_if_err("send the final sage event", channel.send(event));
+}
+
+/// The report of what an answer's web search found, its counts logged; none if
+/// the request did not search.
+fn logged_report(
+    request_id: u64,
+    effective: &Effective,
+    found: &SearchFindings,
+) -> Option<SearchReport> {
+    let report = search::build_report(effective.search, effective.hints, found)?;
+    tracing::info!("{}", search::search_line(request_id, &report));
+    Some(report)
 }
 
 /// What a chat request hands to its provider.
@@ -860,12 +870,13 @@ struct ProviderCall<'a> {
     shots: Option<std::path::PathBuf>,
 }
 
-/// Stream `call`'s answer from `provider`, and from no other, to `on_chunk`.
+/// Stream `call`'s answer from `provider`, and from no other, to `on_chunk`,
+/// and return what its web search found.
 async fn ask_provider<F>(
     provider: Provider,
     call: ProviderCall<'_>,
     on_chunk: F,
-) -> Result<(), String>
+) -> Result<SearchFindings, String>
 where
     F: FnMut(String) -> Result<(), String> + Send,
 {
@@ -900,6 +911,7 @@ where
                 on_chunk,
             )
             .await
+            .map(|()| SearchFindings::default())
         }
         Provider::Claude => {
             let encoded = png.as_deref().map(encode_png);
@@ -925,10 +937,10 @@ where
 /// The backstop over each provider's own idle limit: a provider that keeps
 /// trickling would otherwise strand the overlay on "Streaming". On elapse the
 /// future drops, which kills any CLI child via `kill_on_drop`.
-async fn within_total(
-    streamed: impl Future<Output = (Result<(), String>, String)>,
+async fn within_total<T>(
+    streamed: impl Future<Output = (Result<T, String>, String)>,
     limit: std::time::Duration,
-) -> (Result<(), String>, String) {
+) -> (Result<T, String>, String) {
     tokio::time::timeout(limit, streamed)
         .await
         .unwrap_or_else(|_elapsed| (Err(TIMED_OUT.to_owned()), String::new()))
@@ -941,7 +953,7 @@ fn chat_payload(
     tail: Vec<ChatMessage>,
     question: String,
     recap: bool,
-    hints: bool,
+    effective: Effective,
 ) -> (String, Vec<ChatMessage>) {
     let identity = request_context(Some(target)).identity_block;
     let mut messages = tail;
@@ -949,7 +961,7 @@ fn chat_payload(
         role: "user".to_owned(),
         content: question,
     });
-    let system_prompt = prompt::assemble(prompt_kind(recap, hints));
+    let system_prompt = prompt::assemble(prompt_kind(recap, effective.hints, effective.search));
     payload(
         PayloadKind::Chat,
         system_prompt,
@@ -1228,11 +1240,11 @@ fn payload(
 }
 
 /// The system prompt a chat request sends, from the flags it runs with.
-const fn prompt_kind(recap: bool, hints: bool) -> prompt::PromptKind {
+const fn prompt_kind(recap: bool, hints: bool, search: bool) -> prompt::PromptKind {
     if recap {
         prompt::PromptKind::Recap
     } else {
-        prompt::PromptKind::Chat { hints }
+        prompt::PromptKind::Chat { hints, search }
     }
 }
 
@@ -1667,13 +1679,13 @@ mod tests {
         for hints in [true, false] {
             let (prompt, messages) = payload(
                 PayloadKind::Chat,
-                prompt::assemble(prompt_kind(false, hints)),
+                prompt::assemble(prompt_kind(false, hints, false)),
                 question(),
                 linked.identity_block.as_deref(),
             );
             let (plain, _) = payload(
                 PayloadKind::Chat,
-                prompt::assemble(prompt_kind(false, hints)),
+                prompt::assemble(prompt_kind(false, hints, false)),
                 question(),
                 untargeted.identity_block.as_deref(),
             );
@@ -1776,15 +1788,14 @@ mod tests {
 
     #[test]
     fn prompt_kind_selects_by_flags() {
-        for (recap, hints, expected) in [
-            (false, true, prompt::PromptKind::Chat { hints: true }),
-            (false, false, prompt::PromptKind::Chat { hints: false }),
-            (true, true, prompt::PromptKind::Recap),
-            (true, false, prompt::PromptKind::Recap),
-        ] {
-            let kind = prompt_kind(recap, hints);
-            println!("recap {recap}, hints {hints} -> {kind:?}");
-            assert_eq!(kind, expected);
+        for hints in [true, false] {
+            for search in [true, false] {
+                let chat = prompt_kind(false, hints, search);
+                let recap = prompt_kind(true, hints, search);
+                println!("hints {hints}, search {search} -> {chat:?}, {recap:?}");
+                assert_eq!(chat, prompt::PromptKind::Chat { hints, search });
+                assert_eq!(recap, prompt::PromptKind::Recap);
+            }
         }
     }
 
@@ -1976,10 +1987,17 @@ mod tests {
     #[test]
     fn a_chat_payload_is_the_saved_tail_then_the_question() {
         let tail = || vec![message("user", "A"), message("assistant", "B")];
-        for (recap, hints) in [(false, true), (false, false), (true, false)] {
+        for (recap, hints, search) in [
+            (false, true, false),
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            let flags = effective_flags(search, hints, recap, None);
             let (system, messages) =
-                chat_payload(&target(true), tail(), "C".to_owned(), recap, hints);
-            assert_eq!(system, prompt::assemble(prompt_kind(recap, hints)));
+                chat_payload(&target(true), tail(), "C".to_owned(), recap, flags);
+            let kind = prompt_kind(recap, hints, search);
+            assert_eq!(system, prompt::assemble(kind));
             assert_eq!(
                 messages,
                 [
@@ -2682,77 +2700,87 @@ mod tests {
     #[test]
     fn recap_effective_values() {
         let fixture = Fixture::new("effective", 1);
-        let game = target(true);
-        for search in [false, true] {
-            for hints in [false, true] {
-                for recap in [false, true] {
-                    for with_shot in [true, false] {
-                        let shots = ShotStore::default();
-                        let shot = hold_shot(&shots);
-                        let request = ChatArgs {
-                            search,
-                            hints,
-                            recap,
-                            shot_id: with_shot.then_some(shot),
-                            ..args(1)
-                        };
-                        let outcome =
-                            admit_chat(request, Some(&game), Some(&game), &fixture.store, &shots);
-                        let case = format!(
-                            "search {search}, hints {hints}, recap {recap}, shot {with_shot}"
-                        );
-                        if recap && with_shot {
-                            let refusal = refused(outcome, &case);
-                            println!("{case}: refused {:?}", refusal.code);
-                            assert_eq!(refusal.code, RefusalCode::ScreenshotUnavailable, "{case}");
-                            assert_eq!(refusal.message, RECAP_NO_SHOT, "{case}");
-                        } else if !recap && search {
-                            let refusal = refused(outcome, &case);
-                            println!("{case}: refused {:?}", refusal.code);
-                            assert_eq!(refusal.code, RefusalCode::SearchUnavailable, "{case}");
-                        } else {
-                            let admitted = admitted(outcome, &case);
-                            check_effective(admitted, recap, hints, with_shot, &case);
+        for provider in all_providers() {
+            for search in [false, true] {
+                for hints in [false, true] {
+                    for recap in [false, true] {
+                        for with_shot in [true, false] {
+                            let request = ChatArgs {
+                                provider,
+                                search,
+                                hints,
+                                recap,
+                                shot_id: with_shot.then_some(1),
+                                ..args(1)
+                            };
+                            check_effective(&fixture, request);
                         }
-                        let held = shots.png(shot).is_some();
-                        println!("{case}: still held {held}");
-                        assert_eq!(held, !(with_shot && !recap && !search), "{case}");
                     }
                 }
             }
         }
     }
 
-    /// What an admitted request of `recap_effective_values` may use: a recap
-    /// nothing, a question what it asked for.
-    fn check_effective(admitted: Admitted, recap: bool, hints: bool, with_shot: bool, case: &str) {
+    /// What `request` of `recap_effective_values` may use: a recap nothing, a
+    /// question what it asked for, but no search where there is none.
+    fn check_effective(fixture: &Fixture, request: ChatArgs) {
+        let game = target(true);
+        let shots = ShotStore::default();
+        let shot = hold_shot(&shots);
+        let asked = Effective {
+            search: request.search,
+            hints: request.hints,
+            shot_id: request.shot_id,
+        };
+        let (provider, recap) = (request.provider, request.recap);
+        let with_shot = asked.shot_id.is_some();
+        let case = format!("{provider:?}, recap {recap}, {asked:?}");
+        let outcome = admit_chat(request, Some(&game), Some(&game), &fixture.store, &shots);
+        let refusal = if recap && with_shot {
+            Some((RefusalCode::ScreenshotUnavailable, RECAP_NO_SHOT))
+        } else if !recap && asked.search && provider == Provider::Gemini {
+            Some((
+                RefusalCode::SearchUnavailable,
+                "Search works with Claude and Codex.",
+            ))
+        } else {
+            None
+        };
+        let held = shots.png(shot).is_some();
+        println!("{case}: still held {held}");
+        assert_eq!(held, !with_shot || refusal.is_some(), "{case}");
+        if let Some((code, message)) = refusal {
+            let refusal = refused(outcome, &case);
+            assert_eq!((refusal.code, refusal.message.as_str()), (code, message));
+            return;
+        }
+        let admitted = admitted(outcome, &case);
         let line = request_log_line(&admitted.line);
         let RequestKind::Chat { effective, png, .. } = admitted.kind;
         println!("{case}: {effective:?}, {line}");
-        if recap {
-            assert_eq!(
-                effective,
-                Effective {
-                    search: false,
-                    hints: false,
-                    shot_id: None
-                },
-                "{case}"
-            );
-            assert!(
-                line.ends_with("search: no, hints: no, recap: yes"),
-                "{case}: {line}"
-            );
+        let expected = if recap {
+            Effective {
+                search: false,
+                hints: false,
+                shot_id: None,
+            }
         } else {
-            assert_eq!(effective.hints, hints, "{case}");
-            assert!(!effective.search, "{case}");
-            assert_eq!(png.is_some(), with_shot, "{case}");
-            let requested = if with_shot { "yes" } else { "no" };
-            assert!(
-                line.contains(&format!("screenshot requested: {requested}")),
-                "{case}: {line}"
-            );
-        }
+            asked
+        };
+        assert_eq!(effective, expected, "{case}");
+        assert_eq!(png.is_some(), with_shot, "{case}");
+        let yes_no = |flag: bool| if flag { "yes" } else { "no" };
+        let flags = format!(
+            "search: {}, hints: {}, recap: {}",
+            yes_no(expected.search),
+            yes_no(expected.hints),
+            yes_no(recap)
+        );
+        assert!(line.ends_with(&flags), "{case}: {line}");
+        assert!(
+            line.contains(&format!("screenshot requested: {},", yes_no(with_shot))),
+            "{case}: {line}"
+        );
     }
 
     /// Drive `request` through admission and the chat lane, counting spawns.
@@ -2874,7 +2902,6 @@ mod tests {
         let running = Pending::new();
         install_in(&ai.chat, 1, false, || running.spawn()).unwrap();
         let shots = ShotStore::default();
-        let search_text = search::search_gate(Provider::Gemini, true, false).unwrap_err();
         let gone = crate::shots::ShotRefusal::Gone.message("Gemini");
         let rows: [RefusedRow<'_>; 6] = [
             (
@@ -2910,7 +2937,7 @@ mod tests {
                     ..args(2)
                 },
                 RefusalCode::SearchUnavailable,
-                &search_text,
+                search::CANNOT_SEARCH,
             ),
             (
                 "screenshot gone",
@@ -3069,10 +3096,10 @@ mod tests {
         ai.cancel(2);
 
         for hints in [true, false] {
-            let recap = prompt::assemble(prompt_kind(true, hints))
+            let recap = prompt::assemble(prompt_kind(true, hints, false))
                 .matches(prompt::RECAP_TASK)
                 .count();
-            let chat = prompt::assemble(prompt_kind(false, hints))
+            let chat = prompt::assemble(prompt_kind(false, hints, false))
                 .matches(prompt::RECAP_TASK)
                 .count();
             println!("hints {hints}: recap prompt {recap}, chat prompt {chat}");
@@ -3230,8 +3257,13 @@ mod tests {
     struct Outcome {
         /// Every event the overlay was sent, in order.
         events: Vec<serde_json::Value>,
-        /// The game's chat as a new launcher start reads it.
+        /// What the request added to the game's chat, as a new launcher start
+        /// reads it.
         saved: Vec<SavedExchange>,
+        /// The last answer each provider is sent when the next question is asked.
+        sent_on: [Option<String>; 3],
+        /// Whether a chat file changed.
+        wrote: bool,
         /// Whether the question went with a screenshot.
         screenshot: bool,
         /// Whether the app made its folder for request files.
@@ -3261,6 +3293,7 @@ mod tests {
             let (shown, end) = self.text_and_end();
             assert_eq!(shown, text, "the text shown before the error");
             assert_eq!(end["kind"], "error", "{end}");
+            assert_eq!(end["search"], serde_json::Value::Null, "a report: {end}");
             assert_eq!(self.saved, [], "a failed answer was saved");
             end["message"].as_str().unwrap()
         }
@@ -3279,30 +3312,10 @@ mod tests {
         app
     }
 
-    /// `ask_found` with both CLIs detected on the PATH.
-    async fn ask_through(
-        label: &str,
-        provider: Provider,
-        providers: Providers<'_>,
-        takes: usize,
-    ) -> Outcome {
-        ask_found(cli::CliMode::Native, label, provider, providers, takes).await
-    }
-
-    /// Ask `provider` "Where next?" through `run` after one saved turn, both
-    /// CLIs detected as `found`, with a screenshot unless they are in WSL. The
-    /// overlay takes `takes` events, then is gone.
-    async fn ask_found(
-        found: cli::CliMode,
-        label: &str,
-        provider: Provider,
-        providers: Providers<'_>,
-        takes: usize,
-    ) -> Outcome {
-        let screenshot = found == cli::CliMode::Native;
-        let fixture = Fixture::new(label, 0);
-        let data = fixture.dir.join("data");
-        let app = app_storing_in(&data);
+    /// An app with both CLIs detected as `found` and one saved turn, "You left
+    /// the camp.", in the chat on screen.
+    fn asking_app(fixture: &Fixture, found: cli::CliMode) -> tauri::App<tauri::test::MockRuntime> {
+        let app = app_storing_in(&fixture.dir.join("data"));
         app.manage(AppState::load(fixture.dir.join("launcher-state.json")));
         let ai = AiState::default();
         ai.set_gemini(GeminiPresence {
@@ -3314,26 +3327,50 @@ mod tests {
             codex: found,
             codex_workdir: "work".to_owned(),
         });
-        let running = Pending::new();
-        install_in(&ai.chat, HEAD.request_id, false, || running.spawn()).unwrap();
         app.manage(ai);
         let store = ChatStore::new(Some(fixture.dir.clone()));
         store.load(&fixture.key, WRITABLE);
-        app.manage(store);
-        let kind = RequestKind::Chat {
-            target: target(true),
-            key: fixture.key.clone(),
-            clear_generation: 0,
-            tail: vec![message("assistant", "You left the camp.")],
-            question: "Where next?".to_owned(),
-            png: screenshot.then(|| vec![1, 2, 3]),
-            recap: false,
-            effective: Effective {
-                search: false,
-                hints: true,
-                shot_id: None,
-            },
+        store.show(&fixture.key, WRITABLE);
+        let first = SavedExchange {
+            answer: "You left the camp.".to_owned(),
+            ..saved("Where am I?")
         };
+        let save = store.append_exchange(&fixture.key, 0, Some(first), WRITABLE);
+        assert_eq!(save, SaveState::On);
+        app.manage(store);
+        app
+    }
+
+    /// Admit `request` as one the page sent and hand it to `spawn`.
+    fn admit_in(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        request: ChatArgs,
+        shots: &ShotStore,
+        spawn: impl FnOnce(EventHead, RequestKind) -> tauri::async_runtime::JoinHandle<()>,
+    ) {
+        let game = target(true);
+        let admission = admit_and_install(
+            request,
+            Some(&game),
+            Some(&game),
+            &app.state::<AiState>(),
+            &app.state::<ChatStore>(),
+            shots,
+            spawn,
+        );
+        if let Admission::Refused { log, .. } = admission {
+            panic!("{log}");
+        }
+    }
+
+    /// The events a request sent, and the channel for them, which takes `takes`
+    /// events and is gone then.
+    fn watched(
+        takes: usize,
+    ) -> (
+        std::sync::Arc<Mutex<Vec<serde_json::Value>>>,
+        Channel<SageEvent>,
+    ) {
         let events = std::sync::Arc::new(Mutex::new(Vec::new()));
         let seen = std::sync::Arc::clone(&events);
         let channel = Channel::new(move |body| {
@@ -3345,15 +3382,85 @@ mod tests {
             drop(seen);
             Ok(())
         });
+        (events, channel)
+    }
+
+    /// The game's chat as a new launcher start reads it, without the turn
+    /// `asking_app` saved, and the last answer each provider is sent of it.
+    fn read_back(fixture: &Fixture) -> (Vec<SavedExchange>, [Option<String>; 3]) {
+        let next_start = ChatStore::new(Some(fixture.dir.clone()));
+        next_start.load(&fixture.key, WRITABLE);
+        let mut chat = next_start.show(&fixture.key, WRITABLE).exchanges;
+        assert_eq!(chat.remove(0).answer, "You left the camp.");
+        let sent_on = all_providers().map(|provider| {
+            let tail = next_start.snapshot(&fixture.key, provider).tail;
+            tail.last().map(|message| message.content.clone())
+        });
+        (chat, sent_on)
+    }
+
+    /// `ask_found` with both CLIs detected on the PATH and saving on.
+    async fn ask_through(
+        label: &str,
+        provider: Provider,
+        providers: Providers<'_>,
+        takes: usize,
+    ) -> Outcome {
+        let request = ChatArgs {
+            provider,
+            ..args(1)
+        };
+        ask_found(cli::CliMode::Native, true, label, request, providers, takes).await
+    }
+
+    /// Send `request` through admission and `run` as the page would, in an
+    /// `asking_app` whose setting for saving is `saving`; with a screenshot
+    /// unless the CLIs are in WSL. The overlay takes `takes` events, then is
+    /// gone.
+    async fn ask_found(
+        found: cli::CliMode,
+        saving: bool,
+        label: &str,
+        request: ChatArgs,
+        providers: Providers<'_>,
+        takes: usize,
+    ) -> Outcome {
+        let fixture = Fixture::new(label, 0);
+        let app = asking_app(&fixture, found);
+        app.state::<AppState>()
+            .edit_settings(|settings| settings.save_chats = saving)
+            .unwrap();
+        let screenshot = found == cli::CliMode::Native;
+        let shots = ShotStore::default();
+        let request = ChatArgs {
+            shot_id: screenshot.then(|| hold_shot(&shots)),
+            ..request
+        };
+        let provider = request.provider;
+        let chat_files = || {
+            let mut files = fixture.listing();
+            files.retain(|(name, _, _)| name != "data");
+            files
+        };
+        let before = chat_files();
+        let running = Pending::new();
+        let mut started = None;
+        admit_in(&app, request, &shots, |head, kind| {
+            started = Some((head, kind));
+            running.spawn()
+        });
+        let (head, kind) = started.expect("nothing was started");
+        let (events, channel) = watched(takes);
+        let saving = crate::commands::chat::mode_of(app.handle()).saving;
         // Boxed: the future is large.
         let request = Box::pin(run(
             app.handle().clone(),
             provider,
             providers,
-            HEAD,
+            head,
             kind,
             channel,
-            true,
+            saving,
         ));
         tokio::time::timeout(std::time::Duration::from_secs(60), request)
             .await
@@ -3362,16 +3469,17 @@ mod tests {
             app.state::<AiState>().chat.lock().is_none(),
             "the lane is still held"
         );
-        let next_start = ChatStore::new(Some(fixture.dir.clone()));
-        next_start.load(&fixture.key, WRITABLE);
-        let saved = next_start.show(&fixture.key, WRITABLE).exchanges;
+        let wrote = chat_files() != before;
+        let (saved, sent_on) = read_back(&fixture);
         let events = events.lock().clone();
         println!("{label}: {events:?}\n saved {saved:?}");
         Outcome {
             events,
             saved,
+            sent_on,
+            wrote,
             screenshot,
-            made_folder: data.join("shots").is_dir(),
+            made_folder: fixture.dir.join("data").join("shots").is_dir(),
         }
     }
 
@@ -3432,7 +3540,7 @@ mod tests {
             "x-goog-api-key: test-key\r\n",
             "You left the camp.",
             "Where next?",
-            &encode_png(&[1, 2, 3]),
+            &encode_png(&[7; 4]),
         ] {
             assert!(request.contains(part), "the request lacks {part:?}");
         }
@@ -3529,7 +3637,7 @@ mod tests {
     }
 
     /// A stand-in CLI that answers in two lines, in its CLI's own format, once
-    /// it has read the question.
+    /// it has read the question. It fails if it was let search.
     fn answering_cli(name: &str) -> std::process::Command {
         let claude = |text: &str| {
             format!(
@@ -3552,7 +3660,7 @@ mod tests {
         };
         script(
             &format!(
-                "case \"$*\" in *'{flag}'*) ;; *) exit 4;; esac; grep -q 'Where next' || exit 3; {unix}"
+                "case \"$*\" in *WebSearch*|*web_search=cached*) exit 5;; *'{flag}'*) ;; *) exit 4;; esac; grep -q 'Where next' || exit 3; {unix}"
             ),
             &format!("findstr /c:\"Where next\" >nul || exit 3& {windows}"),
         )
@@ -3578,6 +3686,342 @@ mod tests {
         let codex = ask_through("codex_answer", Provider::Openai, providers, usize::MAX).await;
         check_answered(&codex, Provider::Openai, "", "Go north,\nthen east.\n");
         assert!(codex.made_folder, "the screenshot was not in the folder");
+    }
+
+    /// The start of the search line in the system prompt.
+    const TOLD_TO_SEARCH: &str = "You can search the web.";
+
+    /// What a CLI prints for a search and an answer drawn from it, up to the
+    /// end of the answer.
+    fn search_lines(name: &str) -> &'static [&'static str] {
+        match name {
+            "claude" => &[
+                r#"{"type":"system","subtype":"init","tools":["WebSearch"],"mcp_servers":[],"permissionMode":"dontAsk"}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebSearch","input":{"query":"SECRET-QUERY"}}]}}"#,
+                r#"{"type":"user","message":{"content":[]},"tool_use_result":{"results":[{"content":[{"title":"SECRET-TITLE","url":"https://secret.example.com/foo"}]}]}}"#,
+                r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Go north."}}}"#,
+            ],
+            _ => &[
+                r#"{"type":"item.completed","item":{"type":"web_search","query":"SECRET-QUERY","action":{"type":"search"},"results":[{"title":"SECRET-TITLE","url":"https://secret.example.com/foo"}]}}"#,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"Go north."}}"#,
+            ],
+        }
+    }
+
+    /// `search_lines` followed by `end`, whatever the CLI was asked.
+    fn searched_then(name: &str, end: &[&str]) -> std::process::Command {
+        let (unix, windows) = printing(&[search_lines(name), end].concat());
+        script(
+            &format!("cat >/dev/null; {unix}"),
+            &format!("findstr . >nul& {windows}"),
+        )
+    }
+
+    /// A stand-in CLI that searches before it answers.
+    fn searching_cli(name: &str) -> std::process::Command {
+        let end = [r#"{"type":"turn.completed"}"#];
+        searched_then(name, if name == "codex" { &end } else { &[] })
+    }
+
+    /// A question asked with the page's Search on.
+    fn search_args(provider: Provider) -> ChatArgs {
+        ChatArgs {
+            provider,
+            search: true,
+            ..args(1)
+        }
+    }
+
+    /// How a stand-in for the CLI of a name is started.
+    type StandIn = fn(&str) -> std::process::Command;
+
+    /// The providers that can search, with the model their answer is saved with.
+    const SEARCHING: [(&str, Provider, &str); 2] = [
+        ("claude", Provider::Claude, cli::DEFAULT_CLAUDE_MODEL),
+        ("codex", Provider::Openai, ""),
+    ];
+
+    /// The report of what `search_lines` searched.
+    fn searched_report() -> serde_json::Value {
+        serde_json::json!({
+            "searched": true,
+            "queries": ["SECRET-QUERY"],
+            "sources": [{
+                "title": "SECRET-TITLE",
+                "url": "https://secret.example.com/foo",
+                "host": "secret.example.com",
+            }],
+            "suggestionHtml": "",
+            "note": "none",
+            "hints": true,
+        })
+    }
+
+    /// What a CLI searched is shown and saved with its answer, comes back with
+    /// the chat, and the answer goes to any next provider; the log gets only
+    /// counts. An answer asked without search has no report.
+    #[tokio::test]
+    async fn a_searched_answer_carries_its_report() {
+        #[cfg(unix)]
+        let log = cli::tests::captured_log();
+        let providers = Providers {
+            native_cli: searching_cli,
+            ..OFFLINE
+        };
+        let native = cli::CliMode::Native;
+        for (name, provider, model) in SEARCHING {
+            let label = format!("{name}_searched");
+            // The log is shared with tests that run beside this one.
+            let request = ChatArgs {
+                request_id: 71,
+                ..search_args(provider)
+            };
+            let outcome = ask_found(native, true, &label, request, providers, usize::MAX).await;
+            check_answered(&outcome, provider, model, "Go north.");
+            let (_, end) = outcome.text_and_end();
+            assert_eq!(end["search"], searched_report());
+            let saved = serde_json::to_value(&outcome.saved[0].search).unwrap();
+            assert_eq!(saved, end["search"], "{provider:?}: saved as shown");
+            assert_eq!(
+                outcome.sent_on,
+                [(); 3].map(|()| Some("Go north.".to_owned())),
+                "{provider:?}: the answer as Gemini, Claude and Codex are sent it"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let log = log.text();
+            let line = "Request 71: search: queries 1, sources 1, searched yes";
+            assert_eq!(log.matches(line).count(), 2, "one line for each answer");
+            for word in ["SECRET-QUERY", "secret.example.com"] {
+                assert!(!log.contains(word), "{word}");
+            }
+        }
+
+        let providers = Providers {
+            native_cli: answering_cli,
+            ..OFFLINE
+        };
+        let plain = ask_through("claude_plain", Provider::Claude, providers, usize::MAX).await;
+        let (_, end) = plain.text_and_end();
+        assert_eq!(end["search"], serde_json::Value::Null);
+        assert_eq!(plain.saved[0].search, None);
+    }
+
+    /// With saving off a searched answer is shown with its report, and nothing
+    /// of it is written.
+    #[tokio::test]
+    async fn a_searched_answer_is_not_written_with_saving_off() {
+        let providers = Providers {
+            native_cli: searching_cli,
+            ..OFFLINE
+        };
+        for (name, provider, _) in SEARCHING {
+            let label = format!("{name}_searched_unsaved");
+            let (native, request) = (cli::CliMode::Native, search_args(provider));
+            let outcome = ask_found(native, false, &label, request, providers, usize::MAX).await;
+            let (shown, end) = outcome.text_and_end();
+            assert_eq!(shown, "Go north.");
+            assert_eq!(end["save"], serde_json::json!({ "state": "off" }));
+            assert_eq!(end["search"], searched_report());
+            assert_eq!(outcome.saved, [], "{provider:?}");
+            assert!(!outcome.wrote, "{provider:?}: a chat file changed");
+        }
+    }
+
+    /// An answer that fails after its search, or is stopped for what its CLI
+    /// did, has no report.
+    #[tokio::test]
+    async fn a_searched_answer_that_fails_has_no_report() {
+        let failing = |name: &str| {
+            let end = match name {
+                "claude" => r#"{"type":"result","is_error":true,"result":"Limit reached."}"#,
+                _ => r#"{"type":"turn.failed","error":{"message":"Limit reached."}}"#,
+            };
+            searched_then(name, &[end])
+        };
+        let acting = |name: &str| {
+            let end = match name {
+                "claude" => {
+                    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{}}]}}"#
+                }
+                _ => r#"{"type":"item.started","item":{"type":"command_execution"}}"#,
+            };
+            searched_then(name, &[end])
+        };
+        let ways: [(&str, StandIn, &str); 2] = [
+            ("failed", failing, "Limit reached."),
+            ("stopped", acting, "Stopped: "),
+        ];
+        for (name, provider, _) in SEARCHING {
+            for (way, native_cli, reason) in ways {
+                let providers = Providers {
+                    native_cli,
+                    ..OFFLINE
+                };
+                let label = format!("{name}_searched_{way}");
+                let (native, request) = (cli::CliMode::Native, search_args(provider));
+                let outcome = ask_found(native, true, &label, request, providers, usize::MAX).await;
+                // Codex's text is only shown once its turn has ended.
+                let shown = if name == "claude" { "Go north." } else { "" };
+                let message = outcome.failed_after(shown);
+                assert!(message.contains(reason), "{label}: {message}");
+                assert!(!outcome.wrote, "{label}: a chat file changed");
+            }
+        }
+    }
+
+    /// An answer the user stops after its search ends without a word more: no
+    /// report, and nothing saved.
+    #[tokio::test]
+    async fn a_searched_answer_the_user_stops_has_no_report() {
+        let hanging = |name: &str| {
+            let (unix, windows) = printing(search_lines(name));
+            script(
+                &format!("cat >/dev/null; {unix}; exec sleep 90"),
+                &format!("findstr . >nul& {windows}& ping -n 91 127.0.0.1 >nul"),
+            )
+        };
+        let providers = Providers {
+            native_cli: hanging,
+            ..OFFLINE
+        };
+        let fixture = Fixture::new("claude_searched_user_stop", 0);
+        let app = asking_app(&fixture, cli::CliMode::Native);
+        let (events, channel) = watched(usize::MAX);
+        let worker = app.handle().clone();
+        let request = search_args(Provider::Claude);
+        admit_in(&app, request, &ShotStore::default(), |head, kind| {
+            tauri::async_runtime::spawn(run(
+                worker,
+                Provider::Claude,
+                providers,
+                head,
+                kind,
+                channel,
+                true,
+            ))
+        });
+        let soon = || tokio::time::sleep(std::time::Duration::from_millis(10));
+        for _ in 0..3000 {
+            if !events.lock().is_empty() {
+                break;
+            }
+            soon().await;
+        }
+        app.state::<AiState>().cancel(1);
+        // The request holds the channel, and with it the other end of `events`.
+        for _ in 0..3000 {
+            if std::sync::Arc::strong_count(&events) == 1 {
+                break;
+            }
+            soon().await;
+        }
+        assert_eq!(std::sync::Arc::strong_count(&events), 1, "it still runs");
+        let events = events.lock().clone();
+        println!("{events:?}");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["kind"], "chunk");
+        assert_eq!(events[0]["search"], serde_json::Value::Null);
+        assert_eq!(read_back(&fixture).0, [], "a stopped answer was saved");
+    }
+
+    /// The fake `wsl.exe` of `a_cli_searches_only_when_asked_to`: like the real
+    /// CLIs it searches when its arguments let it, and it fails unless its
+    /// prompt says the same. `cmd` cannot open the prompt file by the path in
+    /// the script, so there only Claude's prompt is read, which is an argument.
+    fn obedient_wsl(name: &str) -> cli::tests::FakeWslGuard {
+        let marker = "__AIGC_STREAM_BEGIN__";
+        let answered =
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Go north."}}"#;
+        let turn_ended = r#"{"type":"turn.completed"}"#;
+        let (lets, forbids, end, plain) = match name {
+            "claude" => (
+                "WebSearch",
+                "--tools",
+                &[][..],
+                &[CLAUDE_INIT, search_lines(name)[3]][..],
+            ),
+            _ => (
+                "web_search=cached",
+                "web_search=disabled",
+                &[turn_ended][..],
+                &[answered, turn_ended][..],
+            ),
+        };
+        let (searches, searches_cmd) = printing(&[search_lines(name), end].concat());
+        let (answers, answers_cmd) = printing(plain);
+        let told_cmd = |wanted: &str| {
+            if name == "claude" {
+                format!("findstr /c:\"{TOLD_TO_SEARCH}\" \"%~dp0said\" >nul {wanted} exit /b 4\r\n")
+            } else {
+                String::new()
+            }
+        };
+        cli::tests::install_fake_wsl(
+            &format!("{name}-obedient"),
+            &format!(
+                "said=$(cat)\n\
+                 file=$(printf '%s\\n' \"$said\" | sed -n \"s/^.*wslpath -u '\\([^']*\\)'.*$/\\1/p\")\n\
+                 told=no\n\
+                 case \"$said $(cat \"$file\")\" in *'{TOLD_TO_SEARCH}'*) told=yes;; esac\n\
+                 echo {marker}\n\
+                 case \"$said\" in\n\
+                 *{lets}*) [ $told = yes ] || exit 4; {searches};;\n\
+                 *{forbids}*) [ $told = no ] || exit 4; {answers};;\n\
+                 *) exit 5;;\n\
+                 esac"
+            ),
+            &format!(
+                "findstr . >\"%~dp0said\"\r\n\
+                 echo {marker}\r\n\
+                 findstr /c:\"{lets}\" \"%~dp0said\" >nul && goto lets\r\n\
+                 findstr /c:\"{forbids}\" \"%~dp0said\" >nul || exit /b 5\r\n\
+                 {}{answers_cmd}\r\n\
+                 exit /b 0\r\n\
+                 :lets\r\n\
+                 {}{searches_cmd}",
+                told_cmd("&&"),
+                told_cmd("||"),
+            ),
+        )
+    }
+
+    /// The Search of the page reaches the CLI as arguments and as a line of the
+    /// prompt, with and without hints; without it, and for a recap whatever was
+    /// asked, neither does.
+    #[tokio::test]
+    async fn a_cli_searches_only_when_asked_to() {
+        for (name, provider, model) in SEARCHING {
+            let _fake = obedient_wsl(name);
+            for (row, search, hints, recap) in [
+                ("search", true, true, false),
+                ("search_no_hints", true, false, false),
+                ("plain", false, true, false),
+                ("recap", true, true, true),
+            ] {
+                let label = format!("{name}_obedient_{row}");
+                let request = ChatArgs {
+                    provider,
+                    search,
+                    hints,
+                    recap,
+                    ..args(1)
+                };
+                let wsl = cli::CliMode::Wsl;
+                let outcome = ask_found(wsl, true, &label, request, OFFLINE, usize::MAX).await;
+                check_answered(&outcome, provider, model, "Go north.");
+                let (_, end) = outcome.text_and_end();
+                let mut report = serde_json::Value::Null;
+                if search && !recap {
+                    report = searched_report();
+                    report["hints"] = hints.into();
+                }
+                assert_eq!(end["search"], report, "{label}");
+                let saved = serde_json::to_value(&outcome.saved[0].search).unwrap();
+                assert_eq!(saved, report, "{label}: saved as shown");
+            }
+        }
     }
 
     /// A CLI in WSL reads its question from a file in the app's own folder,
@@ -3617,7 +4061,12 @@ mod tests {
                 ),
                 &format!("findstr . >nul\r\necho {marker}\r\n{windows}"),
             );
-            let outcome = ask_found(cli::CliMode::Wsl, label, provider, OFFLINE, usize::MAX).await;
+            let request = ChatArgs {
+                provider,
+                ..args(1)
+            };
+            let outcome =
+                ask_found(cli::CliMode::Wsl, true, label, request, OFFLINE, usize::MAX).await;
             check_answered(&outcome, provider, model, answer);
             assert!(outcome.made_folder, "{provider:?}: the file was elsewhere");
         }
