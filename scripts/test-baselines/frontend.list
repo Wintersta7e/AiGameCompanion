@@ -1,6 +1,7 @@
 App banners: an unreadable library and a repaired one are both told, the second until dismissed run
 App: a healthy library is scanned at start only when the setting asks for it run
 App: a library that could not be read is shown, never scanned over run
+App: behind an Epic game stands its cover, and without one only its color run
 App: the health of the library is asked for once, before the scan run
 App: the saved provider shows from the start and follows a choice made elsewhere run
 App: the selected game colors the window, and motion rests without the focus run
@@ -8,10 +9,12 @@ App: with no answer about the library the stored games load and no scan starts r
 LaunchButton: a game still launching can be launched again from its button run
 LayoutCinematic details: a game with every value shows each of them run
 LayoutCinematic details: a game without values says so and invents nothing run
+LayoutCinematic details: an Epic game shows its cover, or its initial, and its source run
 LayoutCinematic grid: it covers the page, moves in four directions and closes on Escape run
 LayoutCinematic hidden selection: a search changes no choice, and an arrow key takes the first match run
 LayoutCinematic states: a failed scan keeps the covers and shows whatever the search says run
 LayoutCinematic states: a first scan, a failed one and an empty library fill the page run
+LayoutCinematic states: a game Epic never started says so until it is launched again run
 LayoutCinematic states: a log that does not open is told until another game is chosen run
 LayoutCinematic states: an AI is first looked for, then missing, and Settings is one click away run
 LayoutCinematic states: launching, running and a launch that failed run
@@ -21,11 +24,13 @@ LayoutCinematic: on the shelf left and right move the choice, and the wheel move
 LayoutCockpit details: a game with every value shows each of them run
 LayoutCockpit details: a game without values says so and invents nothing run
 LayoutCockpit details: a library without play time has an empty ring and no rank run
+LayoutCockpit details: an Epic game shows its cover, or its initial, and its source run
 LayoutCockpit details: share and rank come from the library, and the ring shows the share run
 LayoutCockpit hidden selection: no cover is marked, and an arrow key takes the first match run
 LayoutCockpit states: a failed scan keeps the covers and shows whatever the search says run
 LayoutCockpit states: a first scan, an empty library and a failed scan each say so run
 LayoutCockpit states: a first session ends "Not started yet" while it runs run
+LayoutCockpit states: a game Epic never started says so until it is launched again run
 LayoutCockpit states: a log that does not open is told until another game is chosen run
 LayoutCockpit states: a missing AI is named, once the CLIs were looked for run
 LayoutCockpit states: a taken hotkey is not offered run
@@ -42,11 +47,13 @@ LayoutPicker choice: the layouts are one group of radio buttons with a name each
 LayoutPicker choice: with refused storage it holds for this run run
 LayoutRefined details: a game with every value shows each of them run
 LayoutRefined details: a game without values says so and invents nothing run
+LayoutRefined details: an Epic game shows its cover, or its initial, and its source run
 LayoutRefined hidden selection: a search changes no choice, and an arrow key takes the first match run
 LayoutRefined states: a cover that does not load gives way to the initial run
 LayoutRefined states: a failed first scan gives its reason and another try run
 LayoutRefined states: a failed scan keeps the list and shows whatever the search says run
 LayoutRefined states: a first scan says so and holds the place of the list run
+LayoutRefined states: a game Epic never started says so until it is launched again run
 LayoutRefined states: a log that does not open is told until another game is chosen run
 LayoutRefined states: a taken hotkey is not offered run
 LayoutRefined states: launching, running and a launch that failed run
@@ -130,6 +137,7 @@ formatSource: a source in words, one this version does not know capitalized run
 games store: a double click starts a game once run
 games store: a failed launch is told for its game and leaves the library run
 games store: a finished game reads its new play time run
+games store: a game that never appeared is known until it is launched again or runs run
 games store: a log that did not open is told with the game it was asked from run
 games store: a lost selection moves to the first game, and to none in an empty library run
 hashHue: a name always gets the same hue run

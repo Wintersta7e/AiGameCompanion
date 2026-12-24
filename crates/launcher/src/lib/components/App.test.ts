@@ -24,8 +24,14 @@ const storedGame = {
 };
 
 const HEALTHY = { read_only: null, notice: null };
-const backend: { health: () => unknown; scanOnStartup: boolean; savedProvider: string } = {
+const backend: {
+  health: () => unknown;
+  library: unknown[];
+  scanOnStartup: boolean;
+  savedProvider: string;
+} = {
   health: () => HEALTHY,
+  library: [storedGame],
   scanOnStartup: true,
   savedProvider: '',
 };
@@ -38,7 +44,7 @@ answerCommands((cmd) => {
     case 'get_settings':
       return { scan_on_startup: backend.scanOnStartup, active_provider: backend.savedProvider };
     case 'get_games':
-      return [storedGame];
+      return backend.library;
     case 'scan_games':
       return [storedGame, { ...storedGame, id: 'g2', name: 'Found Game' }];
     case 'available_providers':
@@ -166,4 +172,22 @@ void test('App: the selected game colors the window, and motion rests without th
   await settle();
   window.dispatchEvent(new window.PointerEvent('pointermove', { clientX: 0, clientY: 0 }));
   assert.equal(root.style.getPropertyValue('--px'), '1.000', 'a closed page still follows');
+});
+
+void test('App: behind an Epic game stands its cover, and without one only its color', async () => {
+  const epic = { ...storedGame, id: 'epic_i1', source: 'epic' };
+  const cover = 'http://localhost/tall.jpg?w=600&h=800&resize=1';
+  const behind = async (cover_art_path: string | null) => {
+    Object.assign(backend, { scanOnStartup: false, library: [{ ...epic, cover_art_path }] });
+    const { app } = await start();
+    const art = [...app.target.querySelectorAll<HTMLImageElement>(':scope .scene img')];
+    const seen = {
+      art: art.map((img) => [img.src, img.classList.contains('portrait')]),
+      plain: app.target.querySelectorAll(':scope .scene .no-art').length,
+    };
+    await app.unmount();
+    return seen;
+  };
+  assert.deepEqual(await behind(cover), { art: [[cover, true]], plain: 0 });
+  assert.deepEqual(await behind(null), { art: [], plain: 1 });
 });

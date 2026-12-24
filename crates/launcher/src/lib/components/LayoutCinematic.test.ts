@@ -35,6 +35,15 @@ const empty = {
   last_played: null,
   play_time_minutes: 0,
 };
+const epic = {
+  ...full,
+  id: 'epic_i1',
+  name: 'Tidewater Station',
+  source: 'epic',
+  source_id: 'n:i1:a',
+  exe_name: 'tidewater.exe',
+  cover_art_path: 'http://localhost/tide.jpg' as string | null,
+};
 
 const AI = {
   gemini: true,
@@ -157,6 +166,14 @@ const setAi = async (ai: typeof AI) => {
   await settle();
 };
 
+/** The event with what the backend sends right behind it: the end of the launch, which reloads the library. */
+const neverAppeared = async (id: string) => {
+  await emitEvent('game-never-appeared', id);
+  await emitEvent('game-finished', id);
+};
+const NEVER_APPEARED =
+  /did not start the game within ten minutes.*No play time was counted.*in the Epic launcher/u;
+
 /** Three games, the first one selected, everything set up and nothing wrong. */
 const fresh = async (library = [full, orbit, empty]) => {
   Object.assign(backend, { failedHotkeys: [], launch: () => 'launching' });
@@ -171,12 +188,12 @@ const fresh = async (library = [full, orbit, empty]) => {
 };
 
 void test('LayoutCinematic states: a first scan, a failed one and an empty library fill the page', async () => {
-  assert.match(page('status'), /Looking for your games/u);
+  assert.match(page('status'), /Looking for your games.*from Steam and Epic/u);
   await scan(refuse('the folder is locked'));
   assert.match(page('alert'), /The scan did not work.*the folder is locked/u);
   backend.scan = () => [];
   await click(button('Try again'));
-  assert.match(page('status'), /No games found yet/u);
+  assert.match(page('status'), /No games found yet.*installed Steam and Epic games/u);
   assert.equal(has('.library'), false);
   backend.scan = () => [full];
   await click(button('Scan for games'));
@@ -248,6 +265,30 @@ void test('LayoutCinematic states: launching, running and a launch that failed',
   assert.equal(alerts().length, 1);
   assert.match(alerts()[0] ?? '', /the program is not there/u);
   assert.equal(button('Launch')?.disabled, false);
+});
+
+void test('LayoutCinematic states: a game Epic never started says so until it is launched again', async () => {
+  await fresh();
+  await scan(() => [epic, orbit]);
+  await click(button('Launch'));
+  await neverAppeared(epic.id);
+  assert.equal(alerts().length, 1);
+  assert.match(alerts()[0] ?? '', NEVER_APPEARED);
+  assert.equal(button('Launch')?.disabled, false);
+  await click(cover('Orbit Salvagers Nine'));
+  assert.deepEqual(alerts(), [], 'told with another game');
+  await click(cover('Tidewater Station'));
+  assert.equal(alerts().length, 1);
+  await click(button('Launch'));
+  assert.deepEqual(alerts(), []);
+});
+
+void test('LayoutCinematic details: an Epic game shows its cover, or its initial, and its source', async () => {
+  await fresh();
+  await scan(() => [epic, { ...epic, id: 'epic_i2', name: 'Umber Coast', cover_art_path: null }]);
+  assert.equal(value('Source'), 'Epic');
+  assert.equal(cover('Tidewater Station')?.querySelector('img')?.src, epic.cover_art_path);
+  assert.equal(squeeze(cover('Umber Coast')?.textContent), 'U Umber Coast 43h');
 });
 
 void test('LayoutCinematic states: a log that does not open is told until another game is chosen', async () => {

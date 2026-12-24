@@ -99,10 +99,18 @@ let gameStatuses = $state<Record<string, string>>({});
 // Launch failures are per game and must not touch `error`, which the sidebar
 // reads as "the scan failed" and renders instead of the whole list.
 let launchErrors = $state<Record<string, string>>({});
+// Launched games of which no program was seen in time. Not a status: the end of
+// that launch, told right after, makes the game ready for another one.
+let neverAppeared = $state<Record<string, boolean>>({});
 
 void listen<string>('game-linked', (event) => {
   const gameId = event.payload;
   gameStatuses = { ...gameStatuses, [gameId]: 'linked' };
+  neverAppeared = { ...neverAppeared, [gameId]: false };
+});
+
+void listen<string>('game-never-appeared', (event) => {
+  neverAppeared = { ...neverAppeared, [event.payload]: true };
 });
 
 // Refetch in the background: no isLoading flip and no `error` write, so a
@@ -132,6 +140,11 @@ export function getLaunchError(id: string): string | null {
   return launchErrors[id] ?? null;
 }
 
+/** Whether the last launch of `id` ended without the game being seen. */
+export function hasNeverAppeared(id: string): boolean {
+  return neverAppeared[id] === true;
+}
+
 /** Whether Launch is refused for `id`: the game is running. A game still
  *  `launching` may never start (a cancelled pre-launch dialog, a stub exe), so
  *  it can be launched again; the backend replaces that launch. */
@@ -152,6 +165,7 @@ export async function launchGame(gameId: string): Promise<void> {
   // updated the status while we awaited.
   gameStatuses = { ...gameStatuses, [gameId]: 'launching' };
   launchErrors = { ...launchErrors, [gameId]: '' };
+  neverAppeared = { ...neverAppeared, [gameId]: false };
   // It would hide why this launch failed: one box shows either.
   logsError = null;
   launchesInFlight.add(gameId);
