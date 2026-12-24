@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::discovery;
-use crate::discovery::steam::ScanOutcome;
+use crate::discovery::ScanOutcome;
 use crate::models::{Game, GameSource};
 use crate::state::AppState;
 
@@ -20,21 +20,18 @@ pub(crate) fn get_games(state: State<'_, AppState>) -> Vec<Game> {
     launcher.games.clone()
 }
 
-/// Fold a Steam scan result into the stored library, always carrying
+/// Fold the scans of one run into the stored library, always carrying
 /// `play_time`, `last_played` and the fields this build does not know across.
 ///
-/// The scan speaks only for Steam games, so entries from any other source are
-/// always kept. For Steam games a COMPLETE scan is authoritative: entries it
-/// omits really are uninstalled. A PARTIAL scan is not -- Steam was
-/// unreachable, or a library on an unmounted drive failed to read -- so stored
-/// Steam games it does not mention are kept. Dropping either kind permanently
-/// erases its playtime, unattended, because `scan_on_startup` defaults to true.
-fn merge_scan(existing: &[Game], outcome: ScanOutcome) -> Vec<Game> {
-    let ScanOutcome {
-        mut games,
-        complete,
-    } = outcome;
-
+/// A scan speaks only for its own source, so games of a source without a scan
+/// are always kept, and one it does not list goes only when the scan says so
+/// (`ScanOutcome::takes_out`). Dropping any other permanently erases its
+/// playtime, unattended, because `scan_on_startup` defaults to true.
+fn merge_scan(existing: &[Game], mut outcomes: Vec<ScanOutcome>) -> Vec<Game> {
+    let mut games: Vec<Game> = Vec::new();
+    for outcome in &mut outcomes {
+        games.append(&mut outcome.games);
+    }
     for new_game in &mut games {
         if let Some(prev) = existing.iter().find(|g| g.id == new_game.id) {
             new_game.last_played.clone_from(&prev.last_played);
@@ -47,23 +44,18 @@ fn merge_scan(existing: &[Game], outcome: ScanOutcome) -> Vec<Game> {
     let mut kept: Vec<Game> = existing
         .iter()
         .filter(|g| !scanned.contains(g.id.as_str()))
-        .filter(|g| g.source != GameSource::Steam || !complete)
+        .filter(|g| !outcomes.iter().any(|outcome| outcome.takes_out(g)))
         .cloned()
         .collect();
-    let unreached = kept
-        .iter()
-        .filter(|g| g.source == GameSource::Steam)
-        .count();
-    if unreached > 0 {
-        tracing::warn!(
-            "Partial Steam scan -- keeping {unreached} stored game(s) the scan did not reach"
-        );
+    for outcome in &outcomes {
+        let unreached = kept.iter().filter(|g| g.source == outcome.source).count();
+        if unreached > 0 {
+            let source = String::from(outcome.source.clone());
+            tracing::warn!("Keeping {unreached} stored {source} game(s) the scan did not reach");
+        }
     }
-    if !kept.is_empty() {
-        games.append(&mut kept);
-        games.sort_by_key(|g| g.name.to_lowercase());
-    }
-
+    games.append(&mut kept);
+    games.sort_by_key(|g| g.name.to_lowercase());
     games
 }
 
@@ -78,19 +70,18 @@ pub(crate) async fn scan_games(app: tauri::AppHandle) -> Result<Vec<Game>, Strin
         }
     });
     let outcome = rx.await.map_err(|e| format!("Scan task failed: {e}"))?;
-    tracing::info!(
-        "scan_games: found {} games (complete: {})",
-        outcome.games.len(),
-        outcome.complete
-    );
-    Ok(store_scan(&app, outcome))
+    tracing::info!("scan_games: found {} games", outcome.games.len());
+    Ok(store_scan(&app, vec![outcome]))
 }
 
-/// Fold `outcome` into the library and save it; the games the page shows.
-fn store_scan<R: tauri::Runtime>(app: &tauri::AppHandle<R>, outcome: ScanOutcome) -> Vec<Game> {
+/// Fold `outcomes` into the library and save it; the games the page shows.
+fn store_scan<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    outcomes: Vec<ScanOutcome>,
+) -> Vec<Game> {
     let state = app.state::<AppState>();
     let mut launcher = state.launcher.lock();
-    launcher.games = merge_scan(&launcher.games, outcome);
+    launcher.games = merge_scan(&launcher.games, outcomes);
     let games = launcher.games.clone();
     drop(launcher);
     state.save_or_notify(app, "The scanned library");
@@ -266,8 +257,22 @@ pub(crate) fn open_game_logs(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScanOutcome, merge_scan};
+    use super::merge_scan;
+    use crate::discovery::{Removes, ScanOutcome};
     use crate::models::{Game, GameSource};
+
+    /// A Steam scan that found `games`, having read every library or not.
+    pub(super) fn steam_scan(games: Vec<Game>, complete: bool) -> ScanOutcome {
+        if complete {
+            ScanOutcome {
+                source: GameSource::Steam,
+                games,
+                removes: Removes::Unlisted,
+            }
+        } else {
+            ScanOutcome::partial(GameSource::Steam, games)
+        }
+    }
 
     fn game(id: &str, name: &str, minutes: u64) -> Game {
         Game {
@@ -285,10 +290,7 @@ mod tests {
         let stored = vec![game("steam_1", "One", 300)];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: true,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], true)],
         );
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].play_time_minutes, 300);
@@ -300,10 +302,7 @@ mod tests {
         let stored = vec![game("steam_1", "One", 300), game("steam_2", "Two", 50)];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: true,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], true)],
         );
         assert_eq!(merged.len(), 1, "a complete scan is authoritative");
         assert_eq!(merged[0].id, "steam_1");
@@ -325,15 +324,47 @@ mod tests {
         ];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: true,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], true)],
         );
         let ids: Vec<&str> = merged.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(ids, ["manual_1", "steam_1", "epic_1"], "sorted by name");
         let minutes: Vec<u64> = merged.iter().map(|g| g.play_time_minutes).collect();
         assert_eq!(minutes, [40, 300, 20]);
+    }
+
+    /// Each scan decides for its own source: one that saw everything takes out
+    /// what it omits there and nothing of the other, whichever comes first.
+    #[test]
+    fn per_source_a_complete_scan_removes_nothing_of_the_other() {
+        let stored = || {
+            let mut epic = game("epic_1", "Zeta", 20);
+            epic.source = GameSource::Epic;
+            vec![game("steam_1", "One", 300), epic]
+        };
+        let saw_all = |source: GameSource| ScanOutcome {
+            source,
+            games: Vec::new(),
+            removes: Removes::Unlisted,
+        };
+        let partial = |source: GameSource| ScanOutcome::partial(source, Vec::new());
+        for (label, scans, expected) in [
+            ("steam alone", vec![saw_all(GameSource::Steam)], "epic_1"),
+            ("epic alone", vec![saw_all(GameSource::Epic)], "steam_1"),
+            (
+                "steam whole, epic partial",
+                vec![saw_all(GameSource::Steam), partial(GameSource::Epic)],
+                "epic_1",
+            ),
+            (
+                "steam partial, epic whole",
+                vec![partial(GameSource::Steam), saw_all(GameSource::Epic)],
+                "steam_1",
+            ),
+        ] {
+            let merged = merge_scan(&stored(), scans);
+            let ids: Vec<&str> = merged.iter().map(|g| g.id.as_str()).collect();
+            assert_eq!(ids, [expected], "{label}");
+        }
     }
 
     /// The regression that matters: a library on an unavailable drive must not
@@ -343,10 +374,7 @@ mod tests {
         let stored = vec![game("steam_1", "One", 300), game("steam_2", "Two", 50)];
         let merged = merge_scan(
             &stored,
-            ScanOutcome {
-                games: vec![game("steam_1", "One", 0)],
-                complete: false,
-            },
+            vec![steam_scan(vec![game("steam_1", "One", 0)], false)],
         );
         assert_eq!(merged.len(), 2, "partial scan must not drop stored games");
         let two = merged.iter().find(|g| g.id == "steam_2").unwrap();
@@ -358,13 +386,7 @@ mod tests {
     #[test]
     fn empty_partial_scan_keeps_the_whole_library() {
         let stored = vec![game("steam_1", "One", 300), game("steam_2", "Two", 50)];
-        let merged = merge_scan(
-            &stored,
-            ScanOutcome {
-                games: Vec::new(),
-                complete: false,
-            },
-        );
+        let merged = merge_scan(&stored, vec![steam_scan(Vec::new(), false)]);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged.iter().map(|g| g.play_time_minutes).sum::<u64>(), 350);
     }
@@ -372,13 +394,7 @@ mod tests {
     #[test]
     fn empty_complete_scan_clears_the_library() {
         let stored = vec![game("steam_1", "One", 300)];
-        let merged = merge_scan(
-            &stored,
-            ScanOutcome {
-                games: Vec::new(),
-                complete: true,
-            },
-        );
+        let merged = merge_scan(&stored, vec![steam_scan(Vec::new(), true)]);
         assert!(merged.is_empty(), "a clean scan finding nothing is truth");
     }
 
@@ -417,7 +433,7 @@ mod tests {
             game("steam_10", "Ten", 300),
             game("steam_20", "Twenty", 5000),
         ];
-        let merged = merge_scan(&stored, outcome);
+        let merged = merge_scan(&stored, vec![outcome]);
         drop(std::fs::remove_dir_all(steam));
         merged
     }
@@ -463,7 +479,7 @@ mod tests {
             r#"[{"id":"steam_10","name":"Ten","source":"steam","source_id":"10","play_time_minutes":300,"notes":"my notes"}]"#,
         )
         .unwrap();
-        let merged = merge_scan(&stored, outcome);
+        let merged = merge_scan(&stored, vec![outcome]);
         let ten = merged.iter().find(|g| g.id == "steam_10").unwrap();
         let saved = serde_json::to_value(ten).unwrap();
         println!("after the scan: {saved}");
@@ -715,7 +731,8 @@ mod found_program_tests {
 
 #[cfg(test)]
 mod failed_save_tests {
-    use super::{ScanOutcome, record_launch, store_scan};
+    use super::tests::steam_scan;
+    use super::{record_launch, store_scan};
     use crate::state::tests::failing_saves;
     use std::time::Duration;
 
@@ -727,13 +744,7 @@ mod failed_save_tests {
     fn a_failed_scan_save_reaches_the_page() {
         let saves = failing_saves("scan", ONE_GAME);
 
-        let games = store_scan(
-            saves.app.handle(),
-            ScanOutcome {
-                games: Vec::new(),
-                complete: true,
-            },
-        );
+        let games = store_scan(saves.app.handle(), vec![steam_scan(Vec::new(), true)]);
 
         assert_eq!(games.len(), 1, "a manual game is kept by every scan");
         let reported = saves.reported.recv_timeout(Duration::from_secs(5));

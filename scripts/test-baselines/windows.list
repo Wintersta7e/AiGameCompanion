@@ -173,6 +173,7 @@ commands::games::tests::empty_complete_scan_clears_the_library run
 commands::games::tests::empty_partial_scan_keeps_the_whole_library run
 commands::games::tests::nameless_manifest_keeps_the_stored_game run
 commands::games::tests::partial_scan_keeps_games_it_did_not_reach run
+commands::games::tests::per_source_a_complete_scan_removes_nothing_of_the_other run
 commands::games::tests::scan_keeps_fields_this_build_does_not_know run
 commands::games::tests::unreadable_manifest_keeps_the_stored_game run
 commands::settings::tests::a_refused_link_is_not_opened run
