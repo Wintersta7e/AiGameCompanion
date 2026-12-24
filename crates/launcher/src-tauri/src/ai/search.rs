@@ -18,6 +18,115 @@ pub(crate) fn search_gate(provider: Provider, search: bool, recap: bool) -> Resu
     ))
 }
 
+/// Why the check of a CLI's stream stopped its request. A name in it is the
+/// CLI's own word: shown to the user, never logged.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Guard {
+    /// Claude used this tool, which the request did not ask for.
+    Tool(String),
+    /// Claude runs in this permission mode.
+    Mode(String),
+    /// Claude sent part of an answer before it said what it runs with.
+    BeforeInit,
+    /// Claude never said what it runs with.
+    NoInit,
+    /// Codex started a step of this kind, one of a fixed list.
+    Step(&'static str),
+    /// Codex used a tool this build does not know: it may read a file, and
+    /// what it reads goes to the provider.
+    NewTool,
+}
+
+impl Guard {
+    /// The error the user sees.
+    pub(super) fn message(&self) -> String {
+        match self {
+            Self::Tool(name) => format!(
+                "Stopped: the Claude CLI used a tool Sage did not ask for ({}).",
+                shown_name(name)
+            ),
+            Self::Mode(name) => format!(
+                "Stopped: the Claude CLI ran in a mode Sage did not ask for ({}).",
+                shown_name(name)
+            ),
+            Self::BeforeInit => {
+                "Stopped: the Claude CLI answered before it reported its tool settings.".to_owned()
+            }
+            Self::NoInit => "Stopped: the Claude CLI did not report its tool settings.".to_owned(),
+            Self::Step(kind) => {
+                format!("Stopped: Codex started a {kind} step, which Sage does not allow.")
+            }
+            Self::NewTool => "Stopped: Codex used a tool this version of Sage does not know. \
+                 An update of Sage or another provider helps."
+                .to_owned(),
+        }
+    }
+
+    fn reason(&self) -> String {
+        match self {
+            Self::Tool(_) => "unrequested tool".to_owned(),
+            Self::Mode(_) => "permission mode".to_owned(),
+            Self::BeforeInit => "content before init".to_owned(),
+            Self::NoInit => "no init frame".to_owned(),
+            Self::Step(kind) => format!("item type {kind}"),
+            Self::NewTool => "unknown tool".to_owned(),
+        }
+    }
+}
+
+/// A name a CLI reported, fit to be read in an error.
+fn shown_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+    if name.is_empty() {
+        "no name".to_owned()
+    } else {
+        name
+    }
+}
+
+/// The log line of a request its stream's check stopped.
+pub(super) fn guard_line(request_id: u64, cli: &str, guard: &Guard) -> String {
+    format!(
+        "Request {request_id}: {cli} guard stopped the request: {}",
+        guard.reason()
+    )
+}
+
+/// The log line of a step whose kind this build does not know.
+pub(super) fn unknown_step_line(request_id: u64, cli: &str) -> String {
+    format!("Request {request_id}: {cli} took an unknown step")
+}
+
+/// The permission modes the log may name.
+const CLAUDE_MODES: [&str; 7] = [
+    "default",
+    "manual",
+    "acceptEdits",
+    "bypassPermissions",
+    "plan",
+    "dontAsk",
+    "auto",
+];
+
+/// The log line of what Claude says it runs with: how many tools and MCP
+/// servers, and by name only the tool the request asked for.
+pub(super) fn surface_line(
+    request_id: u64,
+    tools: usize,
+    asked_for: Option<&str>,
+    servers: usize,
+    mode: &str,
+) -> String {
+    let mode = CLAUDE_MODES
+        .into_iter()
+        .find(|known| *known == mode)
+        .unwrap_or("other");
+    format!(
+        "Request {request_id}: Claude surface: tools {tools} [{}], MCP servers {servers}, mode {mode}",
+        asked_for.unwrap_or_default()
+    )
+}
+
 /// What an answer's web search did: the queries it ran, the pages it drew
 /// on, and the search suggestion the provider asks to be shown with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +214,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Names a CLI made up reach the user, cut to a readable length, and
+    /// never the log.
+    #[test]
+    fn guard_and_surface_lines_hold_no_reported_name() {
+        let tool = "mcp__invented__send";
+        for (guard, reason, named) in [
+            (Guard::Tool(tool.to_owned()), "unrequested tool", tool),
+            (Guard::Mode("yolo".to_owned()), "permission mode", "yolo"),
+            (Guard::Mode(String::new()), "permission mode", "no name"),
+            (Guard::BeforeInit, "content before init", "before"),
+            (Guard::NoInit, "no init frame", "did not report"),
+        ] {
+            let line = guard_line(7, "Claude", &guard);
+            println!("{line}\n{}", guard.message());
+            assert_eq!(
+                line,
+                format!("Request 7: Claude guard stopped the request: {reason}")
+            );
+            assert!(guard.message().starts_with("Stopped: the Claude CLI "));
+            assert!(guard.message().contains(named));
+        }
+        assert_eq!(
+            guard_line(7, "Codex", &Guard::Step("file_change")),
+            "Request 7: Codex guard stopped the request: item type file_change"
+        );
+        assert_eq!(
+            guard_line(7, "Codex", &Guard::NewTool),
+            "Request 7: Codex guard stopped the request: unknown tool"
+        );
+        assert_eq!(
+            unknown_step_line(7, "Codex"),
+            "Request 7: Codex took an unknown step"
+        );
+        let long = Guard::Tool(format!("a\n\u{1b}{}", "b".repeat(500))).message();
+        assert!(long.contains("(abbb") && long.len() < 200, "{long}");
+
+        assert_eq!(
+            surface_line(7, 0, None, 0, "dontAsk"),
+            "Request 7: Claude surface: tools 0 [], MCP servers 0, mode dontAsk"
+        );
+        assert_eq!(
+            surface_line(7, 2, Some("WebSearch"), 1, "yolo"),
+            "Request 7: Claude surface: tools 2 [WebSearch], MCP servers 1, mode other"
+        );
     }
 
     fn report(searched: bool, suggestion_html: &str) -> SearchReport {

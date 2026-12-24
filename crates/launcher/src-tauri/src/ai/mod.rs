@@ -803,6 +803,8 @@ async fn run<R: tauri::Runtime>(
         .flatten();
 
     let call = ProviderCall {
+        request_id: head.request_id,
+        search: effective.search,
         providers,
         cli_cfg,
         model,
@@ -846,6 +848,8 @@ async fn run<R: tauri::Runtime>(
 
 /// What a chat request hands to its provider.
 struct ProviderCall<'a> {
+    request_id: u64,
+    search: bool,
     providers: Providers<'a>,
     cli_cfg: CliConfig,
     model: String,
@@ -866,6 +870,8 @@ where
     F: FnMut(String) -> Result<(), String> + Send,
 {
     let ProviderCall {
+        request_id,
+        search,
         providers,
         cli_cfg,
         model,
@@ -875,6 +881,8 @@ where
         shots,
     } = call;
     let clis = cli::Clis {
+        request_id,
+        search,
         found: cli_cfg,
         native: providers.native_cli,
         refused: &cli::REFUSED_SWITCHES,
@@ -1675,10 +1683,10 @@ mod tests {
                 plain.len()
             );
             assert_eq!(prompt, plain, "the system prompt names no game");
-            let argv = cli::claude_args(cli::DEFAULT_CLAUDE_MODEL, &prompt);
+            let argv = cli::claude_args(cli::DEFAULT_CLAUDE_MODEL, &prompt, false);
             assert_eq!(
                 argv,
-                cli::claude_args(cli::DEFAULT_CLAUDE_MODEL, &plain),
+                cli::claude_args(cli::DEFAULT_CLAUDE_MODEL, &plain, false),
                 "the command line names no game"
             );
             let block = linked.identity_block.clone().unwrap();
@@ -3508,6 +3516,18 @@ mod tests {
         cmd
     }
 
+    /// The frame Claude starts every answer with.
+    const CLAUDE_INIT: &str = r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[],"permissionMode":"dontAsk"}"#;
+
+    /// `lines` printed by `sh`, and by `cmd.exe`.
+    fn printing(lines: &[&str]) -> (String, String) {
+        let echo: Vec<String> = lines.iter().map(|line| format!("echo {line}")).collect();
+        (
+            format!("printf '%s\\n' '{}'", lines.join("' '")),
+            echo.join("& "),
+        )
+    }
+
     /// A stand-in CLI that answers in two lines, in its CLI's own format, once
     /// it has read the question.
     fn answering_cli(name: &str) -> std::process::Command {
@@ -3516,21 +3536,25 @@ mod tests {
                 r#"{{"type":"stream_event","event":{{"delta":{{"type":"text_delta","text":"{text}"}}}}}}"#
             )
         };
-        let (flag, first, second) = match name {
-            "claude" => ("--safe-mode", claude("Go north, "), claude("then east.")),
+        let (flag, (unix, windows)) = match name {
+            "claude" => (
+                "--safe-mode",
+                printing(&[CLAUDE_INIT, &claude("Go north, "), &claude("then east.")]),
+            ),
             "codex" => (
-                "--ephemeral --ignore-user-config --image=",
-                "Go north,".to_owned(),
-                "then east.".to_owned(),
+                "--ephemeral --ignore-user-config --json --image=",
+                printing(&[
+                    r#"{"type":"item.completed","item":{"type":"agent_message","text":"Go north,\nthen east.\n"}}"#,
+                    r#"{"type":"turn.completed"}"#,
+                ]),
             ),
             other => panic!("no such CLI: {other}"),
         };
         script(
             &format!(
-                "case \"$*\" in *'{flag}'*) ;; *) exit 4;; esac; grep -q 'Where next' || exit 3; \
-                 printf '%s\\n' '{first}' '{second}'"
+                "case \"$*\" in *'{flag}'*) ;; *) exit 4;; esac; grep -q 'Where next' || exit 3; {unix}"
             ),
-            &format!("findstr /c:\"Where next\" >nul || exit 3& echo {first}& echo {second}"),
+            &format!("findstr /c:\"Where next\" >nul || exit 3& {windows}"),
         )
     }
 
@@ -3560,31 +3584,38 @@ mod tests {
     /// also when no screenshot goes with it.
     #[tokio::test]
     async fn a_cli_in_wsl_is_asked_through_the_app_folder() {
-        for (label, provider, model, line, answer) in [
+        for (label, provider, model, lines, answer) in [
             (
                 "claude_wsl",
                 Provider::Claude,
                 cli::DEFAULT_CLAUDE_MODEL,
-                r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Go north."}}}"#,
+                &[
+                    CLAUDE_INIT,
+                    r#"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Go north."}}}"#,
+                ][..],
                 "Go north.",
             ),
             (
                 "codex_wsl",
                 Provider::Openai,
                 "",
+                &[
+                    r#"{"type":"item.completed","item":{"type":"agent_message","text":"Go north."}}"#,
+                    r#"{"type":"turn.completed"}"#,
+                ][..],
                 "Go north.",
-                "Go north.\n",
             ),
         ] {
             let marker = "__AIGC_STREAM_BEGIN__";
+            let (unix, windows) = printing(lines);
             let _fake = cli::tests::install_fake_wsl(
                 label,
                 &format!(
                     "file=$(sed -n \"s/^.*wslpath -u '\\([^']*\\)'.*$/\\1/p\")\n\
                      grep -q 'Where next' \"$file\" || exit 3\n\
-                     printf '%s\\n' {marker} '{line}'"
+                     echo {marker}; {unix}"
                 ),
-                &format!("findstr . >nul\r\necho {marker}\r\necho {line}"),
+                &format!("findstr . >nul\r\necho {marker}\r\n{windows}"),
             );
             let outcome = ask_found(cli::CliMode::Wsl, label, provider, OFFLINE, usize::MAX).await;
             check_answered(&outcome, provider, model, answer);
