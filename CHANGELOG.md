@@ -4,6 +4,58 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **The download contains the licenses of the parts the program is built from,**
+  in `THIRD-PARTY-NOTICES.txt`, and the app's own license in `LICENSE.txt`. Earlier
+  downloads lacked these notices.
+- **Sage can search the web with Claude and OpenAI.** The **Search** button turns
+  it on; it is off until you do. The searches and the pages stand below the answer.
+- **Installed Epic games are found, started and timed.** This was tested only with
+  made-up games so far.
+- **Two more layouts for the launcher,** Cinematic and Cockpit, under
+  **Settings > Look**.
+- **The panel says that Sage is an AI and can be wrong,** before the first question
+  and behind the **AI** sign in its title bar.
+- **Settings and the README name Google's rules for a Gemini key:** the age limit,
+  what happens to text sent on the free tier, and the rule for Europe. The README
+  also says whose rules apply to Claude and Codex.
+- **Settings > About names the license** and says that the app is not affiliated
+  with the AI providers or the game stores.
+
+### Changed
+
+- **The launcher and the panel have a new look,** with larger text and a color
+  taken from the cover of the game. The fonts are part of the app, so it no longer
+  loads them from the internet.
+- **New app icon.** It is drawn separately for small sizes, so it stays readable in
+  the tray.
+- **Settings shows "Checking" while it looks for Claude and Codex** instead of
+  calling them missing.
+
+### Security
+
+- **Codex no longer searches the web without being asked.** It searched on its own
+  although the app said that no provider could. It can also no longer open pictures
+  of its own choice, and Claude can no longer use MCP tools.
+- **An answer stops with an error if Claude or Codex uses a tool it was not given.**
+
+### Fixed
+
+- **The library no longer fails to load when the window opens too early.** It could
+  ask for the games before the launcher was ready and got an error instead.
+- **The library is not scanned when the launcher cannot tell whether it may be
+  saved.** The scan could show a list without play time.
+- **Games whose program ends in `.EXE` in capitals can be launched.**
+- **A command line tool that is not installed is no longer shown as available** when
+  the WSL shell prints text at every prompt.
+- **Quitting stops a running translation.**
+- **After Ctrl+Shift+T, the Translate button shows that Enter will send.**
+- **A long program path no longer runs out of the panel.**
+- **The chat comes back when New chat fails** instead of leaving the panel empty.
+
 ## 2.2.2 - 2026-12-11
 
 ### Security
