@@ -25,7 +25,7 @@ use commands::settings::HotkeyStatus;
 use overlay::OverlayState;
 use state::AppState;
 use tauri::{
-    Manager,
+    Manager, WebviewWindowBuilder,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::TrayIconBuilder,
 };
@@ -49,6 +49,37 @@ fn show_main_window(app: &tauri::AppHandle) {
         util::log_if_err("unminimize main window", window.unminimize());
         util::log_if_err("focus main window", window.set_focus());
     }
+}
+
+/// Manage the last states, then open the windows named in `tauri.conf.json`.
+///
+/// The config marks each window `create: false`. Otherwise Tauri creates them
+/// before the setup hook, and on Windows creating the second one lets the first
+/// one's page load and call commands: `get_games` was answered with "state not
+/// managed". The states come in by value, so no window can open before the
+/// library is read and the hotkeys are registered.
+fn open_windows<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    app_state: AppState,
+    hotkeys: HotkeyStatus,
+) -> tauri::Result<()> {
+    app.manage(app_state);
+    app.manage(chat_store::ChatStore::new(chat_store::chats_dir(app)));
+    app.manage(hotkeys);
+    for config in &app.config().app.windows {
+        let window = WebviewWindowBuilder::from_config(app, config)?.build()?;
+        if window.label() == "overlay" {
+            // The smallest panel that keeps its tab bar, input and Send usable.
+            util::log_if_err(
+                "set overlay minimum size",
+                window.set_min_size(Some(tauri::LogicalSize::new(
+                    placement::MIN_WIDTH,
+                    placement::MIN_HEIGHT,
+                ))),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[expect(
@@ -118,7 +149,6 @@ fn main() {
         .manage(OverlayState::default())
         .manage(AiState::default())
         .manage(shots::ShotStore::default())
-        .manage(HotkeyStatus::default())
         .setup(move |app| {
             // Under `windows_subsystem = "windows"` there is no console and no
             // dialog, so panicking here kills the launcher with no visible
@@ -171,24 +201,14 @@ fn main() {
                 }
             }
 
-            // The smallest panel that keeps its tab bar, input and Send usable.
-            if let Some(overlay) = app.get_webview_window("overlay") {
-                util::log_if_err(
-                    "set overlay minimum size",
-                    overlay.set_min_size(Some(tauri::LogicalSize::new(
-                        placement::MIN_WIDTH,
-                        placement::MIN_HEIGHT,
-                    ))),
-                );
-            }
-
             // Register the overlay hotkeys. A failure is logged and recorded, so
-            // the main window can say which chord is unavailable.
-            let hotkey_status = app.state::<HotkeyStatus>();
+            // the main window can say which chord is unavailable. A press does
+            // nothing until the panel's window exists.
+            let mut failed_hotkeys = Vec::new();
             for (shortcut, (_, label)) in [toggle, translate, quick_ask].into_iter().zip(HOTKEYS) {
                 if let Err(e) = app.global_shortcut().register(shortcut) {
                     tracing::warn!("hotkey registration failed for {label}: {e}");
-                    hotkey_status.0.lock().push(label.to_owned());
+                    failed_hotkeys.push(label.to_owned());
                 }
             }
 
@@ -228,10 +248,11 @@ fn main() {
                 })
                 .build(app)?;
 
-            app.manage(app_state);
-            app.manage(chat_store::ChatStore::new(chat_store::chats_dir(
+            open_windows(
                 app.handle(),
-            )));
+                app_state,
+                HotkeyStatus(failed_hotkeys.into()),
+            )?;
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mode = chat_store::store_mode(&handle.state::<AppState>());
@@ -348,8 +369,67 @@ fn quit_launcher(app: &tauri::AppHandle) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOTKEYS, open_log};
+    use super::{AppState, HOTKEYS, HotkeyStatus, open_log, open_windows};
+    use crate::chat_store::{ChatStore, tests::temp_dir};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tauri::Manager;
+    use tauri::test::{MockRuntime, mock_builder};
     use tauri_plugin_global_shortcut::Code;
+
+    /// Runs the real window config through Tauri's own start. A page can call
+    /// a command as soon as its window exists, so by then the library, the
+    /// chats and the hotkey status must be there.
+    #[test]
+    fn no_window_opens_before_the_state_its_page_asks_for() {
+        let dir = temp_dir("start_order");
+        let mut context = crate::trust::tests::app_context();
+        // Joined to the user's folder; an absolute path takes its place.
+        dir.to_str()
+            .unwrap()
+            .clone_into(&mut context.config_mut().identifier);
+        let library = dir.join("launcher-state.json");
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&opened);
+        let app = mock_builder()
+            .plugin(
+                tauri::plugin::Builder::<MockRuntime>::new("start-order")
+                    .on_webview_ready(move |webview| {
+                        seen.lock().push((
+                            webview.label().to_owned(),
+                            webview.try_state::<AppState>().is_some(),
+                            webview.try_state::<ChatStore>().is_some(),
+                            webview.try_state::<HotkeyStatus>().is_some(),
+                        ));
+                    })
+                    .build(),
+            )
+            .setup(move |app| {
+                let hotkeys = HotkeyStatus(Mutex::default());
+                open_windows(app.handle(), AppState::load(library), hotkeys)?;
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        app.run_return(|app, event| {
+            if matches!(event, tauri::RunEvent::Ready) {
+                let windows: Vec<_> = app.webview_windows().into_values().collect();
+                // The mock loop ends with its last window, so never without one.
+                assert!(!windows.is_empty(), "the start opened no window");
+                for window in &windows {
+                    window.destroy().unwrap();
+                }
+            }
+        });
+        drop(std::fs::remove_dir_all(&dir));
+
+        let ready = |label: &str| (label.to_owned(), true, true, true);
+        assert_eq!(
+            *opened.lock(),
+            [ready("main"), ready("overlay")],
+            "(window, library, chats, hotkey status) as each window opened"
+        );
+    }
 
     /// After a crash or a hang the user restarts the launcher, and the failed
     /// run's log is the one they need: it is kept as `launcher.old.log`.

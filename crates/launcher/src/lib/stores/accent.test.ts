@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { settle, window } from '../test-support/mount.ts';
-import { dominantAccent, hashHue } from '../utils/accent.ts';
+import { dominantAccent, hashHue, recallAccent, rememberAccent } from '../utils/accent.ts';
 import type { Game } from './games.svelte.ts';
 
 type Pixel = readonly [number, number, number];
@@ -103,4 +103,25 @@ void test('accent store: a cover that cannot be read leaves the color of the nam
   store.setAccentFromGame(game('g4', 'gone.jpg'));
   assert.equal(accent(), hashHue('g4'));
   assert.equal(covers.length, asked);
+});
+
+void test('accent store: the color shown is the color stored for the panel', async () => {
+  const red = await accentOf(RED);
+  store.setAccentFromGame(game('g5', 'red.jpg'));
+  assert.equal(recallAccent('Invented g5'), hashHue('g5'));
+  await latestCover('red.jpg').load(RED);
+  assert.equal(recallAccent('Invented g5'), red);
+
+  store.setAccentFromGame(game('g6', null));
+  assert.equal(recallAccent('Invented g6'), hashHue('g6'));
+});
+
+void test('accent store: a cover that fails once leaves the color stored before', async () => {
+  const good = 'oklch(0.74 0.155 200)';
+  rememberAccent('Invented g7', good);
+  store.setAccentFromGame(game('g7', 'broken.jpg'));
+  assert.equal(accent(), good, 'the stored color is shown at once');
+  await latestCover('broken.jpg').fail();
+  assert.equal(accent(), good);
+  assert.equal(recallAccent('Invented g7'), good, 'a hash replaced a color read from the cover');
 });

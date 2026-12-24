@@ -7,14 +7,15 @@
 #   scripts/release-assets.sh version
 #
 # The first form writes four files into <out-dir>, which must not exist: the
-# zip of launcher.exe and config.example.toml (flat), a CycloneDX SBOM of the
-# launcher's Rust dependencies for the Windows target the exe is built for
-# (the host target would list Linux-only crates the exe does not contain), a
-# CycloneDX SBOM of its npm runtime dependencies, and SHA256SUMS over the
-# three. On any failure the directory is removed, so it is either absent or
-# complete. check verifies SHA256SUMS, compares the zip's members with
-# release/, reads both SBOMs and runs scripts/binary-audit.sh on the zip and
-# the SBOMs. version prints the launcher crate's version.
+# zip of launcher.exe, config.example.toml and the licence text of each font in
+# the exe (flat), a CycloneDX SBOM of the launcher's Rust dependencies for the
+# Windows target the exe is built for (the host target would list Linux-only
+# crates the exe does not contain), a CycloneDX SBOM of its npm runtime
+# dependencies, and SHA256SUMS over the three. On any failure the directory is
+# removed, so it is either absent or complete. check verifies SHA256SUMS,
+# compares the zip's members with release/ and the font packages, reads both
+# SBOMs and runs scripts/binary-audit.sh on the zip and the SBOMs. version
+# prints the launcher crate's version.
 set -euo pipefail
 # A glob matches dotfiles too and expands to nothing when nothing matches.
 shopt -s nullglob dotglob
@@ -23,10 +24,14 @@ TARGET=x86_64-pc-windows-msvc
 MANIFEST=crates/launcher/src-tauri/Cargo.toml
 # Where cargo cyclonedx writes the Rust SBOM; moved into <out-dir>.
 CARGO_SBOM=crates/launcher/src-tauri/launcher.cdx.json
+# The fonts the exe holds. Their licence asks that its text travels with them.
+FONT_PACKAGES=crates/launcher/node_modules/@fontsource-variable
+FONTS=(hanken-grotesk jetbrains-mono saira)
 SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
 
 OUT_DIR=''
 UNPACKED=''
+LICENCES=''
 COMPLETE=no
 FAILURES=0
 
@@ -62,15 +67,19 @@ asset_names() {
 
 remove_partial() {
 	rm -f -- "${CARGO_SBOM}"
+	if [[ -n "${LICENCES}" ]]; then rm -rf -- "${LICENCES}"; fi
 	if [[ "${COMPLETE}" != yes ]]; then rm -rf -- "${OUT_DIR}"; fi
 }
 
 make_assets() {
-	local version=$1 out=$2 crate rust_n npm_n
+	local version=$1 out=$2 crate font rust_n npm_n
 	local -a files=()
 	[[ "${version}" =~ ${SEMVER} ]] || fail "version '${version}' is not X.Y.Z"
 	[[ -f release/launcher.exe && -f release/config.example.toml ]] ||
 		fail 'release/ lacks launcher.exe or config.example.toml; run scripts/build.sh first'
+	for font in "${FONTS[@]}"; do
+		[[ -s "${FONT_PACKAGES}/${font}/LICENSE" ]] || fail "the ${font} package has no LICENSE; run npm ci first"
+	done
 	crate=$(crate_version)
 	[[ "${crate}" == "${version}" ]] || fail "version ${version} is not the launcher crate's ${crate}"
 	[[ ! -e "${out}" ]] || fail "the out dir $2 already exists"
@@ -80,7 +89,12 @@ make_assets() {
 	trap remove_partial EXIT
 	asset_names "${version}"
 
-	zip -q -j -X "${out}/${ZIP}" release/launcher.exe release/config.example.toml
+	# Every package calls its text LICENSE, and a flat zip takes a name once.
+	LICENCES=$(mktemp -d)
+	for font in "${FONTS[@]}"; do
+		cp -- "${FONT_PACKAGES}/${font}/LICENSE" "${LICENCES}/LICENSE-${font}.txt"
+	done
+	zip -q -j -X "${out}/${ZIP}" release/launcher.exe release/config.example.toml "${LICENCES}"/*
 	cargo cyclonedx --format json --target "${TARGET}" --manifest-path "${MANIFEST}"
 	# The launcher's own entry names its source directory by absolute path:
 	# the build host's checkout path would be published.
@@ -112,8 +126,8 @@ sbom_components() {
 }
 
 check_assets() {
-	local version=$1 out=$2 name listed expected members rust_n=0 npm_n=0
-	local -a files=()
+	local version=$1 out=$2 name font listed expected members rust_n=0 npm_n=0
+	local -a files=() texts=()
 	[[ "${version}" =~ ${SEMVER} ]] || fail "version '${version}' is not X.Y.Z"
 	[[ -d "${out}" ]] || fail "the out dir $2 does not exist"
 	asset_names "${version}"
@@ -132,13 +146,18 @@ check_assets() {
 
 	if [[ -f "${out}/${ZIP}" ]]; then
 		members=$(unzip -Z1 "${out}/${ZIP}" | LC_ALL=C sort | paste -sd ' ') || members=''
-		[[ "${members}" == 'config.example.toml launcher.exe' ]] ||
-			check_fail "the zip holds '${members}', not 'config.example.toml launcher.exe'"
+		texts=("${FONTS[@]/#/LICENSE-}")
+		expected=$(printf '%s\n' launcher.exe config.example.toml "${texts[@]/%/.txt}" | LC_ALL=C sort | paste -sd ' ')
+		[[ "${members}" == "${expected}" ]] || check_fail "the zip holds '${members}', not '${expected}'"
 		UNPACKED=$(mktemp -d)
 		trap remove_unpacked EXIT
 		unzip -q "${out}/${ZIP}" -d "${UNPACKED}" || check_fail 'the zip cannot be extracted'
 		for name in launcher.exe config.example.toml; do
 			cmp -s -- "${UNPACKED}/${name}" "release/${name}" || check_fail "the zip's ${name} differs from release/${name}"
+		done
+		for font in "${FONTS[@]}"; do
+			cmp -s -- "${UNPACKED}/LICENSE-${font}.txt" "${FONT_PACKAGES}/${font}/LICENSE" ||
+				check_fail "the zip's LICENSE-${font}.txt differs from the ${font} package's"
 		done
 	fi
 

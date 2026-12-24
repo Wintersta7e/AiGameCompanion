@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { answerCommands, mountComponent, settle, window } from '../test-support/mount.ts';
 
 const available = { gemini: false, claude: true, openai: false };
-const backend: { savedProvider: string; failedHotkeys: string[] } = {
+const backend: { clisChecked: boolean; savedProvider: string; failedHotkeys: string[] } = {
+  clisChecked: false,
   savedProvider: '',
   failedHotkeys: [],
 };
@@ -11,7 +12,13 @@ const picks: unknown[] = [];
 answerCommands((cmd, args) => {
   switch (cmd) {
     case 'available_providers':
-      return { ...available, gemini_model: 'm', claude_model: 'c', openai_model: '' };
+      return {
+        ...available,
+        clis_checked: backend.clisChecked,
+        gemini_model: 'm',
+        claude_model: 'c',
+        openai_model: '',
+      };
     case 'get_settings':
       return { active_provider: backend.savedProvider };
     case 'hotkey_status':
@@ -53,6 +60,16 @@ void test('TopBar: with nothing chosen the first provider that can answer shows,
   assert.deepEqual(picks, []);
   assert.equal(button('Gemini')?.disabled, true);
   assert.equal(button('Claude')?.disabled, false);
+});
+
+void test('TopBar: a provider is called missing only once the CLIs were looked for', async () => {
+  assert.equal(button('OpenAI')?.disabled, true);
+  assert.match(button('OpenAI')?.title ?? '', /^Checking/u);
+  backend.clisChecked = true;
+  await store.refreshAvailability();
+  await settle();
+  assert.match(button('OpenAI')?.title ?? '', /Not set up yet/u);
+  assert.equal(button('Claude')?.title, '', 'a provider that can answer has nothing to explain');
 });
 
 void test('TopBar: a saved provider that cannot answer stays the choice', async () => {

@@ -5,13 +5,17 @@
   import { listen } from '@tauri-apps/api/event';
   import TopBar from './lib/components/TopBar.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
-  import GameList from './lib/components/GameList.svelte';
-  import DetailPanel from './lib/components/DetailPanel.svelte';
+  import LayoutCinematic from './lib/components/LayoutCinematic.svelte';
+  import LayoutCockpit from './lib/components/LayoutCockpit.svelte';
+  import LayoutRefined from './lib/components/LayoutRefined.svelte';
   import Background from './lib/components/Background.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
+  import LibraryBanners from './lib/components/LibraryBanners.svelte';
   import Overlay from './lib/components/Overlay.svelte';
-  import { scanGames, getGames, loadGames } from './lib/stores/games.svelte';
+  import { setAccentFromGame } from './lib/stores/accent.svelte';
+  import { scanGames, getGames, getSelectedGame, loadGames } from './lib/stores/games.svelte';
   import { followProviderChanges, loadProvider } from './lib/stores/companion.svelte';
+  import { getLayout } from './lib/stores/layout.svelte';
   import type { LauncherSettings } from './lib/settings';
 
   // The overlay companion loads the same SPA in a second window; branch on label.
@@ -59,9 +63,38 @@
     }
   });
 
+  // The launcher's motion follows the pointer and rests while another window
+  // (a game) has the focus. The panel is its own window and has neither.
+  function rest() {
+    if (isOverlay) return;
+    document.documentElement.toggleAttribute('data-resting', !document.hasFocus());
+  }
+  function follow(e: PointerEvent) {
+    if (isOverlay) return;
+    const { style } = document.documentElement;
+    style.setProperty('--px', ((e.clientX / innerWidth) * 2 - 1).toFixed(3));
+    style.setProperty('--py', ((e.clientY / innerHeight) * 2 - 1).toFixed(3));
+  }
+  onMount(rest);
+
+  // The window takes the color of the selected game; the panel sets its own.
+  $effect(() => {
+    if (!isOverlay) setAccentFromGame(getSelectedGame());
+  });
+
+  const LAYOUT_PAGES = {
+    refined: LayoutRefined,
+    cinematic: LayoutCinematic,
+    cockpit: LayoutCockpit,
+  };
+  let layout = $derived(getLayout());
+  let Page = $derived(LAYOUT_PAGES[layout]);
+
   let games = $derived(getGames());
   let settingsOpen = $state(false);
 </script>
+
+<svelte:window onblur={rest} onfocus={rest} onpointermove={follow} />
 
 {#if isOverlay}
   <Overlay />
@@ -69,40 +102,30 @@
   <Background />
   <div class="relative z-10 flex flex-col h-screen">
     <TopBar onOpenSettings={() => (settingsOpen = true)} />
-    {#if stateError}
-      <div
-        style="background: color-mix(in oklab, var(--color-err) 12%, var(--color-ink-1));"
-        class="shrink-0 px-[18px] py-2.5 border-b border-line"
-        role="alert"
-      >
-        <div class="text-err text-sm font-display">
-          Your game library could not be read, so nothing will be saved this session. Restart the
-          launcher to try again.
+    <LibraryBanners
+      error={stateError}
+      notice={stateNotice}
+      onDismiss={() => (stateNotice = null)}
+    />
+    <main class="flex flex-1 min-h-0 overflow-hidden">
+      {#key layout}
+        <div class="page flex flex-1 min-w-0 min-h-0">
+          <Page onOpenSettings={() => (settingsOpen = true)} />
         </div>
-        <div class="text-t-lo text-xs font-mono mt-1 break-all">{stateError}</div>
-      </div>
-    {/if}
-    {#if stateNotice}
-      <div
-        style="background: color-mix(in oklab, var(--color-warn) 10%, var(--color-ink-1));"
-        class="shrink-0 px-[18px] py-2.5 border-b border-line flex items-start gap-3"
-        role="status"
-      >
-        <div class="flex-1 text-warn text-sm font-display break-words">{stateNotice}</div>
-        <button
-          class="shrink-0 text-t-mid hover:text-t-hi text-xs"
-          onclick={() => (stateNotice = null)}
-          type="button"
-        >
-          Dismiss
-        </button>
-      </div>
-    {/if}
-    <main class="flex flex-1 overflow-hidden">
-      <GameList />
-      <DetailPanel onOpenSettings={() => (settingsOpen = true)} />
+      {/key}
     </main>
     <StatusBar gameCount={games.length} />
     <SettingsModal bind:open={settingsOpen} />
   </div>
 {/if}
+
+<style>
+  .page {
+    animation: appear 0.5s var(--ease-land);
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+</style>

@@ -29,6 +29,13 @@ export function formatLastPlayed(dateStr: string | null): string {
   }
 }
 
+/** Where a game came from; a source this version does not know shows capitalized. */
+export function formatSource(source: string): string {
+  if (source === 'gog') return 'GOG';
+  if (source === 'manual') return 'Added by you';
+  return source.charAt(0).toUpperCase() + source.slice(1);
+}
+
 /** A game's initial: the first Unicode letter or number of its name, uppercased; "" when it has none. */
 export function formatInitial(name: string): string {
   return /[\p{L}\p{N}]/u.exec(name)?.[0].toUpperCase() ?? '';

@@ -8,7 +8,12 @@ import type { Component } from 'svelte';
 register('./svelte-hooks.ts', import.meta.url);
 
 const { Window } = await import('happy-dom');
-export const window = new Window({ url: 'http://localhost/' });
+// Motion is off, as for a user who asks for that: every change shows at once,
+// and no transition is left running when a component is unmounted.
+export const window = new Window({
+  url: 'http://localhost/',
+  settings: { device: { prefersReducedMotion: 'reduce' } },
+});
 
 // The DOM globals the compiled components and Svelte's runtime read. Node's
 // own `Event` family is replaced so events a test dispatches are happy-dom's.

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatHotkeyStatus, formatInitial, formatLastPlayed, formatPlayTime } from './format.ts';
+import {
+  formatHotkeyStatus,
+  formatInitial,
+  formatLastPlayed,
+  formatPlayTime,
+  formatSource,
+} from './format.ts';
 
 const MINUTE = 60_000;
 const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
@@ -119,4 +125,9 @@ void test('formatInitial: a name of symbols only has no initial', () => {
 
 void test('formatInitial: an ASCII name is uppercased', () => {
   assert.equal(formatInitial('owls'), 'O');
+});
+
+void test('formatSource: a source in words, one this version does not know capitalized', () => {
+  const shown = ['steam', 'epic', 'gog', 'manual', 'newstore'].map((s) => formatSource(s));
+  assert.deepEqual(shown, ['Steam', 'Epic', 'GOG', 'Added by you', 'Newstore']);
 });

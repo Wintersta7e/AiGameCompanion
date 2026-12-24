@@ -7,6 +7,10 @@ const host = process.env['TAURI_DEV_HOST'];
 export default defineConfig({
   plugins: [svelte(), tailwindcss()],
   clearScreen: false,
+  build: {
+    // The page policy refuses data: fonts, and Vite inlines small files as such.
+    assetsInlineLimit: 0,
+  },
   server: {
     port: 1420,
     strictPort: true,

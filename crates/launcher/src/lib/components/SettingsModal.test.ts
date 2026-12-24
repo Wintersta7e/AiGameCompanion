@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerCommands, mountComponent, settle, window } from '../test-support/mount.ts';
+import {
+  answerCommands,
+  emitEvent,
+  mountComponent,
+  settle,
+  window,
+} from '../test-support/mount.ts';
 
+const ELLIPSIS = '\u{2026}';
+const CHECKING = `Checking${ELLIPSIS}`;
 const availability = {
   gemini: false,
   claude: false,
   openai: false,
+  clis_checked: true,
   claude_where: '',
   openai_where: '',
   gemini_model: 'm',
@@ -13,6 +22,7 @@ const availability = {
   claude_model: '',
   openai_model: '',
 };
+const backend = { availability };
 
 // The key store's replies, each held until the test settles it.
 const keySaves: { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[] = [];
@@ -28,7 +38,7 @@ answerCommands((cmd) => {
         save_chats: true,
       };
     case 'available_providers':
-      return availability;
+      return backend.availability;
     case 'hotkey_status':
       return [];
     case 'set_gemini_key':
@@ -85,4 +95,26 @@ void test('SettingsModal: a key save that fails keeps the modal open with its er
   assert.equal(isOpen(modal.target), true, 'closed although the key was not saved');
   assert.ok(modal.target.textContent.includes('the credential store refused the key'));
   await modal.unmount();
+});
+
+void test('SettingsModal: no CLI is called missing before anyone has looked for it', async () => {
+  backend.availability = { ...availability, clis_checked: false };
+  const modal = await mountComponent(url, { open: true });
+  const shown = () => modal.target.textContent;
+  const pick = (name: string) =>
+    [...modal.target.querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+  assert.equal(shown().split(CHECKING).length - 1, 2, 'Claude and Codex');
+  assert.doesNotMatch(shown(), /Not found/u);
+  assert.equal(pick('Claude')?.title, CHECKING);
+
+  // The backend ends its look around while the window is open.
+  backend.availability = { ...availability, claude: true };
+  await emitEvent('providers-changed', null);
+  assert.match(shown(), /Detected/u);
+  assert.equal(shown().match(/Not found/gu)?.length, 1, 'Codex alone');
+  assert.doesNotMatch(shown(), /Checking/u);
+  assert.equal(pick('Claude')?.disabled, false);
+  assert.equal(pick('OpenAI')?.title, 'Not available');
+  await modal.unmount();
+  backend.availability = availability;
 });

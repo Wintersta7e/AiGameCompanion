@@ -1,114 +1,126 @@
+<!-- One cover of the Cinematic shelf. -->
 <script lang="ts">
-  import type { Game } from '../stores/games.svelte';
-  import { setSelectedGameId } from '../stores/games.svelte';
-  import { formatInitial, formatPlayTime } from '../utils/format';
-  import { hashHue } from '../utils/accent';
+  import { getGameStatus, launchGame, setSelectedGameId, type Game } from '../stores/games.svelte';
+  import { formatPlayTime } from '../utils/format';
+  import GameArt from './GameArt.svelte';
 
   interface Props {
     game: Game;
-    selected: boolean;
     index: number;
+    chosen: boolean;
+    onkeydown: (e: KeyboardEvent) => void;
   }
 
-  let { game, selected, index }: Props = $props();
+  let { game, index, chosen, onkeydown }: Props = $props();
 
-  const sourceColors: Record<string, string> = {
-    steam: '#66c0f4',
-    epic: '#cfcfcf',
-    gog: '#b035e8',
-    manual: 'var(--accent)',
-  };
+  // Covers rise in one after the other; past this many the wait would show.
+  const MAX_STAGGER = 14;
 
-  let coverSrc = $derived(game.cover_art_path ?? null);
-  // Remembering which URL failed (rather than a boolean reset by an effect)
-  // means a different game's cover is always retried, and the same broken one
-  // never is.
-  let failedCover = $state<string | null>(null);
-  let imgError = $derived(coverSrc !== null && failedCover === coverSrc);
-
-  let playTimeFormatted = $derived(formatPlayTime(game.play_time_minutes));
-  let initial = $derived(formatInitial(game.name));
-  let dotColor = $derived(sourceColors[game.source] ?? 'var(--accent)');
-  // Each row's initial-fallback thumb gets its own hue (the global --accent is
-  // reserved for the selected row's rail/border/dot), so the placeholder thumbs
-  // stay multi-coloured like the design instead of all sharing one colour.
-  let thumbColor = $derived(hashHue(game.id));
+  let running = $derived(getGameStatus(game.id) === 'linked');
 </script>
 
 <button
-  style="
-    animation: card-in 0.3s ease-out {index * 0.03}s both;
-    border: 1px solid {selected
-    ? 'color-mix(in oklab, var(--accent) 34%, transparent)'
-    : 'transparent'};
-    background: {selected
-    ? 'linear-gradient(90deg, color-mix(in oklab, var(--accent) 16%, transparent), transparent 62%)'
-    : 'transparent'};
-  "
-  class="relative flex items-center gap-[11px] w-full text-left px-[11px] py-[9px] rounded-[11px] cursor-pointer transition-all duration-150"
+  style="animation-delay: {Math.min(index, MAX_STAGGER) * 35}ms;"
+  class="tile"
+  class:chosen
+  aria-current={chosen ? 'true' : undefined}
+  data-game={game.id}
   onclick={() => {
     setSelectedGameId(game.id);
   }}
-  onmouseenter={(e) => {
-    if (!selected) (e.currentTarget as HTMLElement).style.background = 'rgba(255,255,255,0.035)';
+  ondblclick={() => {
+    void launchGame(game.id);
   }}
-  onmouseleave={(e) => {
-    if (!selected) (e.currentTarget as HTMLElement).style.background = 'transparent';
-  }}
+  {onkeydown}
+  title={game.name}
   type="button"
 >
-  <!-- accent rail (selected) -->
-  <span
-    style="height: {selected ? '28px' : '0'}; background: var(--accent);"
-    class="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-[3px] transition-all duration-200"
-  ></span>
-
-  <!-- cover thumb -->
-  <div
-    style="box-shadow: 0 2px 9px rgba(0,0,0,0.45);"
-    class="relative w-[38px] h-[52px] rounded-[7px] shrink-0 overflow-hidden"
-  >
-    {#if coverSrc && !imgError}
-      <img
-        class="w-full h-full object-cover"
-        alt={game.name}
-        loading="lazy"
-        onerror={() => (failedCover = coverSrc)}
-        src={coverSrc}
-      />
-    {:else}
-      <div
-        style="background: linear-gradient(135deg, color-mix(in oklab, {thumbColor} 45%, #16161a), #101013); text-shadow: 0 1px 5px rgba(0,0,0,0.55);"
-        class="w-full h-full grid place-items-center font-display font-bold text-base text-white/85"
-      >
-        {initial}
-      </div>
-    {/if}
-    <span style="box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08);" class="absolute inset-0"
-    ></span>
-  </div>
-
-  <!-- info -->
-  <div class="flex-1 min-w-0">
-    <div class="font-display text-[13px] font-medium text-t-hi truncate">{game.name}</div>
-    <div class="flex items-center gap-[7px] mt-[3px] text-[10.5px] text-t-lo">
-      <span
-        style="background: {dotColor}; box-shadow: 0 0 6px color-mix(in oklab, {dotColor} 60%, transparent);"
-        class="w-[7px] h-[7px] rounded-full shrink-0"
-      ></span>
-      <span class="uppercase tracking-wide">{game.source}</span>
-      <span class="opacity-50">·</span>
-      <span class="font-mono">{playTimeFormatted}</span>
-    </div>
-  </div>
-
-  <!-- status dot -->
-  <span
-    style="
-      width: {selected ? '7px' : '6px'}; height: {selected ? '7px' : '6px'};
-      background: {selected ? 'var(--accent)' : 'rgba(255,255,255,0.13)'};
-      box-shadow: {selected ? '0 0 8px var(--accent)' : 'none'};
-    "
-    class="rounded-full shrink-0"
-  ></span>
+  <span class="cover"><GameArt {game} /></span>
+  <span class="name">{game.name}</span>
+  <span class="time" class:running>
+    {running ? 'Running' : formatPlayTime(game.play_time_minutes)}
+  </span>
 </button>
+
+<style>
+  .tile {
+    flex: 0 0 var(--tile);
+    width: var(--tile);
+    text-align: left;
+    cursor: pointer;
+    outline: none;
+    animation: rise-in 0.5s var(--ease-land) backwards;
+  }
+  .cover {
+    position: relative;
+    display: block;
+    height: calc(var(--tile) * 1.5);
+    border-radius: 8px;
+    overflow: hidden;
+    font-size: 40px;
+    transform: scale(0.93);
+    transform-origin: 0 100%;
+    opacity: 0.72;
+    transition:
+      transform 0.4s var(--ease-land),
+      opacity 0.3s ease;
+  }
+  .tile:hover .cover {
+    transform: scale(0.97);
+    opacity: 1;
+  }
+  /* The shelf glides a frame to the chosen cover; the grid sets --ring instead. */
+  .tile.chosen .cover {
+    transform: none;
+    opacity: 1;
+    box-shadow: var(--ring, none);
+  }
+  /* A band of light crosses the cover once as it is chosen. */
+  .cover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      105deg,
+      transparent 35%,
+      rgba(255, 255, 255, 0.38) 50%,
+      transparent 65%
+    );
+    transform: translateX(-110%);
+  }
+  .tile.chosen .cover::after {
+    transform: translateX(110%);
+    transition: transform 0.8s ease 0.08s;
+  }
+  /* Outside the frame, so that the chosen cover shows its focus too. */
+  .tile:focus-visible .cover {
+    outline: 2px solid var(--accent);
+    outline-offset: 5px;
+  }
+  .name,
+  .time {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .name {
+    margin-top: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--color-t-mid);
+    transition: color 0.2s ease;
+  }
+  .tile:hover .name,
+  .tile.chosen .name {
+    color: var(--color-t-hi);
+  }
+  .time {
+    font-size: 12.5px;
+    color: var(--color-t-lo);
+  }
+  .time.running {
+    color: var(--color-ok);
+  }
+</style>

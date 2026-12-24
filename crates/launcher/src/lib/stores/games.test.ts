@@ -23,6 +23,7 @@ const backend: { library: () => unknown; launchReply: Promise<string> } = {
 answerCommands((cmd, args) => {
   switch (cmd) {
     case 'get_games':
+    case 'scan_games':
       return backend.library();
     case 'launch_game':
       launches.push(String(args['gameId']));
@@ -70,4 +71,47 @@ void test('games store: a finished game reads its new play time', async () => {
   await emitEvent('game-finished', 'g1');
   assert.equal(store.getGames().length, 2);
   assert.equal(store.getError(), null);
+});
+
+const finish = () => emitEvent('game-finished', 'g4');
+const failing = () => Promise.reject(new Error('the disk is asleep'));
+
+void test('games store: a lost selection moves to the first game, and to none in an empty library', async () => {
+  const select = async (library: () => unknown, action: () => Promise<void>) => {
+    backend.library = library;
+    await action();
+    return store.getSelectedGameId();
+  };
+  store.setSelectedGameId('g2');
+  assert.equal(await select(() => [game('g1'), game('g2')], store.scanGames), 'g2');
+  assert.equal(await select(() => [game('g3'), game('g1')], store.scanGames), 'g3', 'a scan');
+  assert.equal(await select(() => [game('g4')], store.loadGames), 'g4', 'a load');
+  assert.equal(await select(() => [game('g5'), game('g4')], finish), 'g4');
+  assert.equal(await select(() => [game('g5')], finish), 'g5', 'the refresh when a game ends');
+
+  assert.equal(await select(failing, store.scanGames), 'g5', 'a failed scan lost no game');
+  assert.equal(await select(() => [], store.scanGames), null);
+  assert.equal(await select(() => [game('g6')], store.scanGames), 'g6');
+});
+
+void test('games store: a log that did not open is told with the game it was asked from', async () => {
+  backend.library = () => [game('g1'), game('g2')];
+  await store.loadGames();
+  store.setSelectedGameId('g1');
+  await store.openLogs();
+  assert.match(store.getLogsError() ?? '', /no mock for open_game_logs/u);
+  store.setSelectedGameId('g1');
+  assert.ok(store.getLogsError(), 'the same game was chosen again');
+  store.setSelectedGameId('g2');
+  assert.equal(store.getLogsError(), null);
+
+  const late = store.openLogs();
+  store.setSelectedGameId('g1');
+  await late;
+  assert.equal(store.getLogsError(), null, 'it was asked from another game');
+
+  // A launch that fails must not be hidden behind an older problem.
+  await store.openLogs();
+  await store.launchGame('g1');
+  assert.equal(store.getLogsError(), null);
 });

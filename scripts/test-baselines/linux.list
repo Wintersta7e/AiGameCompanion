@@ -107,6 +107,7 @@ ai::tests::a_cut_gemini_answer_is_an_error_and_is_not_saved run
 ai::tests::a_gemini_answer_is_shown_in_order_and_saved_as_shown run
 ai::tests::a_gemini_refusal_is_shown_and_saves_nothing run
 ai::tests::a_missing_gemini_key_is_the_answer run
+ai::tests::a_page_can_tell_a_missing_cli_from_one_not_looked_for_yet run
 ai::tests::a_recap_of_one_long_exchange_is_admitted run
 ai::tests::a_refused_translation_keeps_its_screenshot run
 ai::tests::a_request_names_its_own_providers_model run
@@ -308,6 +309,7 @@ state::tests::unreadable_region_drops_its_entry run
 state::tests::unreadable_state_is_never_overwritten run
 state::tests::writable_outcomes_stay_writable run
 tests::hotkey_labels_are_the_documented_chords run
+tests::no_window_opens_before_the_state_its_page_asks_for run
 tests::the_previous_log_is_kept_at_start run
 trust::tests::acl_denies_everything_unlisted run
 trust::tests::app_manifest_matches_handlers run

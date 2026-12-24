@@ -52,7 +52,7 @@ While the panel is open, it receives your key presses. The game does not.
 
 ### Screenshots and translation
 
-The image button next to the text field takes a screenshot of the game. You
+The image button below the text field takes a screenshot of the game. You
 always see the screenshot first, and can retake or remove it. It is sent only
 when you press Enter or click **Send** or **Translate**.
 
@@ -64,8 +64,8 @@ when you press Enter or click **Send** or **Translate**.
 
 If you ask how to get further in a game, Sage first gives a small hint. Use
 **Another hint** or **Full answer** to get more. Questions about facts, such as
-controls or item effects, are answered directly. The light bulb button turns
-hints on or off.
+controls or item effects, are answered directly. The **Hints first**
+button turns this on or off.
 
 ### Linking a window
 
@@ -77,10 +77,21 @@ The panel works only with a window that is linked:
 
 ### The launcher
 
-![The launcher with a list of games and the selected game's page](screenshots/launcher.png)
+![The launcher with the list of games on the left and the details of the selected game](screenshots/launcher.png)
 
 The launcher finds your installed Steam games, starts them and records play
-time. It can stay in the system tray and start together with Windows.
+time. It can stay in the system tray and start together with Windows. Its color
+comes from the cover of the selected game, and the panel uses the same color.
+
+There are three layouts. All of them show the same details of a game. Choose
+one under **Settings > Look**:
+
+- **Refined** has the list of games on the left and the details beside it. This
+  is the layout in the picture, and the one you start with.
+- **Cinematic** fills the window with the game's artwork and shows the covers in
+  a row below. **Show all** opens them as a grid.
+- **Cockpit** has the covers on the left, Sage in the middle and the details on
+  the right. A ring around Sage shows the game's share of your total play time.
 
 ## AI providers
 
@@ -170,9 +181,10 @@ the provider you chose, whose own terms and privacy rules apply.
   `config.toml` file from an older version, it is stored there as plain text. Enter
   it in Settings and delete it from the file.
 - Your game list, play time and settings.
+- The color of each game and the layout you chose for the launcher.
 
-**Other connections.** The app loads its fonts from Google Fonts and game covers
-from Steam's servers. It has no user account and collects no usage data.
+**Other connections.** The app loads game covers and background pictures from
+Steam's servers. It has no user account and collects no usage data.
 
 ## Limits
 

@@ -34,6 +34,7 @@ answerCommands((cmd, args) => {
         gemini: true,
         claude: false,
         openai: false,
+        clis_checked: true,
         gemini_model: 'm',
         claude_model: '',
         openai_model: '',
@@ -47,7 +48,7 @@ const store = (await import(
   new URL('../stores/games.svelte.ts', import.meta.url).href
 )) as typeof import('../stores/games.svelte.ts');
 await store.loadGames();
-const panel = await mountComponent(new URL('DetailPanel.svelte', import.meta.url), {});
+const panel = await mountComponent(new URL('LaunchButton.svelte', import.meta.url), {});
 
 const launchButton = (): HTMLButtonElement => {
   const found = [...panel.target.querySelectorAll('button')].find((b) =>
@@ -61,7 +62,7 @@ const click = async (button: HTMLButtonElement) => {
   await settle();
 };
 
-void test('DetailPanel: a game still launching can be launched again from its button', async () => {
+void test('LaunchButton: a game still launching can be launched again from its button', async () => {
   assert.equal(launchButton().textContent.trim(), 'Launch');
   await click(launchButton());
   assert.deepEqual(launches, ['g1']);

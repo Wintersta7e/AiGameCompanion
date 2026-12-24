@@ -188,7 +188,7 @@ fn chat_file(dir: &Path, hash: &ChatHash) -> PathBuf {
 
 /// The folder chat files are kept in; `None` when the app's local data folder
 /// cannot be found, and then every chat loads as empty.
-pub(crate) fn chats_dir(app: &AppHandle) -> Option<PathBuf> {
+pub(crate) fn chats_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path()
         .app_local_data_dir()
         .ok()

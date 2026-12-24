@@ -48,7 +48,7 @@ pub(crate) fn navigation_guard<R: Runtime>(dev_url: Option<Url>) -> TauriPlugin<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::is_app_url;
     use crate::util::{FrontendScan, count_in_frontend};
     use std::collections::BTreeSet;
@@ -327,7 +327,7 @@ mod tests {
     }
 
     /// The page policy both windows load under.
-    const CSP: &str = "default-src 'self' https://tauri.localhost; img-src 'self' https://cdn.cloudflare.steamstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' https://tauri.localhost; connect-src ipc: http://ipc.localhost https://tauri.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'";
+    const CSP: &str = "default-src 'self' https://tauri.localhost; img-src 'self' https://cdn.cloudflare.steamstatic.com; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' https://tauri.localhost; connect-src ipc: http://ipc.localhost https://tauri.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'";
 
     fn tauri_config() -> serde_json::Value {
         serde_json::from_str(include_str!("../tauri.conf.json")).unwrap()
@@ -382,7 +382,7 @@ mod tests {
     /// Plugin commands no window may call: the opener runs only from Rust.
     const ALL_REFUSED: &[&str] = &["plugin:opener|open_url", "plugin:opener|open_path"];
 
-    #[test]
+    /// The app's real config and permissions, for the mock runtime.
     #[expect(
         clippy::allow_attributes,
         reason = "version-dependent: clippy::exit fires here on the pinned toolchain but not on newer ones; \
@@ -392,10 +392,13 @@ mod tests {
         clippy::exit,
         reason = "tauri's generated context exits the process if building it panics"
     )]
+    pub(crate) fn app_context() -> tauri::Context<MockRuntime> {
+        tauri::generate_context!(test = true)
+    }
+
+    #[test]
     fn acl_denies_everything_unlisted() {
-        let app = mock_builder()
-            .build(tauri::generate_context!(test = true))
-            .unwrap();
+        let app = mock_builder().build(app_context()).unwrap();
         // The app's own origin: any other URL is remote and would be refused
         // for that reason instead.
         let url: Url = if cfg!(windows) {
