@@ -3,10 +3,14 @@
 //!
 //! Steam games are watched via Steam's own registry running-flag (keyed by
 //! appid) -- the signal Steam uses for "in-game" status -- rather than guessing
-//! the game executable. Non-Steam games are watched by their process name.
-//! Either way: emit `game-linked` when the session starts and `game-finished`
+//! the game executable. Epic games are watched by their folder, because the
+//! program Epic lists is often a starter that ends at once. Other games are
+//! watched by their process name.
+//! Each way: emit `game-linked` when the session starts and `game-finished`
 //! (recording elapsed minutes) when it ends. If the session never starts within
-//! the find window, emit `game-finished` so the UI resets to idle.
+//! the find window, emit `game-finished` so the UI resets to idle; for an Epic
+//! game `game-never-appeared` goes first, so the page can say why no play time
+//! was counted.
 //!
 //! The watchers are Windows-only; a no-op stub elsewhere so the launcher still
 //! compiles for the Linux test runner.
@@ -16,11 +20,17 @@
 //! do, so the exit paths book every running session first.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(windows, test))]
+use std::time::Duration;
 use std::time::Instant;
 
 use tauri::{AppHandle, Manager as _, Runtime};
 
+#[cfg(any(windows, test))]
+use crate::discovery::steam::is_helper_program;
 use crate::models::LauncherState;
+#[cfg(any(windows, test))]
+use crate::overlay::{exe_stem, is_below, normalize_path};
 use crate::state::AppState;
 
 /// One launch of a game, from its reservation until its play time is booked.
@@ -131,6 +141,52 @@ fn add_play_time(launcher: &mut LauncherState, game_id: &str, minutes: u64) -> O
     Some(game.name.clone())
 }
 
+/// The programs that count as playing a game: those below its folder, without
+/// the helpers that come along. The one the store lists always counts.
+#[cfg(any(windows, test))]
+struct GameFolder {
+    dir: String,
+    listed: String,
+}
+
+#[cfg(any(windows, test))]
+impl GameFolder {
+    fn new(dir: &str, listed: &str) -> Self {
+        Self {
+            dir: normalize_path(dir),
+            listed: normalize_path(listed),
+        }
+    }
+
+    /// Whether one of the running `programs`, named by full path, counts.
+    fn is_played(&self, programs: &[String]) -> bool {
+        programs.iter().any(|program| {
+            let program = normalize_path(program);
+            is_below(&program, &self.dir)
+                && (program == self.listed || !is_helper_program(&exe_stem(&program)))
+        })
+    }
+}
+
+/// A running session of a game that may hand over from one program to the
+/// next, with a pause between them.
+#[cfg(any(windows, test))]
+struct FolderSession {
+    last_seen: Instant,
+}
+
+#[cfg(any(windows, test))]
+impl FolderSession {
+    /// Take in a look at `now`. Once nothing has run for `pause` the session is
+    /// over, and it ended when the game was last seen: the pause is no play time.
+    fn look(&mut self, is_played: bool, now: Instant, pause: Duration) -> Option<Instant> {
+        if is_played {
+            self.last_seen = now;
+        }
+        (now.saturating_duration_since(self.last_seen) >= pause).then_some(self.last_seen)
+    }
+}
+
 /// Watch a Steam game by appid via Steam's registry running-flag.
 #[cfg(windows)]
 pub(crate) fn spawn_steam_watch<R: Runtime>(
@@ -171,6 +227,50 @@ pub(crate) fn spawn_game_watch<R: Runtime>(
 ) {
 }
 
+/// Watch a game by any program of its folder `dir`; `listed` is the one the
+/// store names.
+#[cfg(windows)]
+pub(crate) fn spawn_folder_watch<R: Runtime>(
+    app: AppHandle<R>,
+    game_id: String,
+    dir: &str,
+    listed: &str,
+    token: u64,
+) {
+    let folder = GameFolder::new(dir, listed);
+    std::thread::spawn(move || {
+        imp::watch_folder(
+            &app,
+            &game_id,
+            &folder,
+            token,
+            &imp::FOLDER_PACE,
+            imp::running_programs,
+        );
+    });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn spawn_folder_watch<R: Runtime>(
+    _app: AppHandle<R>,
+    _game_id: String,
+    _dir: &str,
+    _listed: &str,
+    _token: u64,
+) {
+}
+
+/// Whether Windows has a program for links of `scheme`.
+#[cfg(windows)]
+pub(crate) fn is_scheme_registered(scheme: &str) -> bool {
+    imp::is_scheme_registered(scheme)
+}
+
+#[cfg(not(windows))]
+pub(crate) const fn is_scheme_registered(_scheme: &str) -> bool {
+    false
+}
+
 #[cfg(windows)]
 mod imp {
     #![expect(
@@ -187,12 +287,15 @@ mod imp {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::System::Registry::{
+        HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_ANY, RRF_RT_REG_DWORD, RegGetValueW,
+    };
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
     use windows::core::PCWSTR;
 
+    use super::{FolderSession, GameFolder};
     use crate::state::AppState;
 
     /// How long to wait for the game session to start before giving up. Generous
@@ -207,6 +310,21 @@ mod imp {
     /// never cleared cannot strand the session reservation indefinitely.
     const MAX_SESSION: Duration = Duration::from_hours(24);
 
+    /// How patient the folder watcher is.
+    pub(super) struct Pace {
+        /// How long to wait for the first program.
+        find: Duration,
+        poll: Duration,
+        /// How long nothing may run before the session is over.
+        pause: Duration,
+    }
+
+    pub(super) const FOLDER_PACE: Pace = Pace {
+        find: FIND_TIMEOUT,
+        poll: EXIT_POLL,
+        pause: Duration::from_secs(10),
+    };
+
     /// Watch a Steam game via `HKCU\Software\Valve\Steam\Apps\<appid>\Running`.
     pub(super) fn watch_steam<R: Runtime>(
         app: &AppHandle<R>,
@@ -214,7 +332,9 @@ mod imp {
         app_id: &str,
         token: u64,
     ) {
-        match find_game(app, game_id, token, || steam_running(app_id).then_some(())) {
+        match find_game(app, game_id, token, FIND_TIMEOUT, || {
+            steam_running(app_id).then_some(())
+        }) {
             Find::Found(()) => {}
             Find::Replaced => return,
             Find::TimedOut => {
@@ -277,7 +397,7 @@ mod imp {
         exe_name: &str,
         token: u64,
     ) {
-        let pid = match find_game(app, game_id, token, || find_pid(exe_name)) {
+        let pid = match find_game(app, game_id, token, FIND_TIMEOUT, || find_pid(exe_name)) {
             Find::Found(pid) => pid,
             Find::Replaced => return,
             Find::TimedOut => {
@@ -294,6 +414,54 @@ mod imp {
         finish_session(app, game_id, token, Instant::now());
     }
 
+    /// Watch a game by the programs of its folder. `programs` gives the paths
+    /// of all that run now.
+    pub(super) fn watch_folder<R: Runtime>(
+        app: &AppHandle<R>,
+        game_id: &str,
+        folder: &GameFolder,
+        token: u64,
+        pace: &Pace,
+        mut programs: impl FnMut() -> Vec<String>,
+    ) {
+        let mut is_played = || folder.is_played(&programs());
+        match find_game(app, game_id, token, pace.find, || is_played().then_some(())) {
+            Find::Found(()) => {}
+            Find::Replaced => return,
+            Find::TimedOut => {
+                tracing::warn!("No program of the launched game appeared in its folder");
+                crate::util::log_if_err(
+                    "emit game-never-appeared",
+                    app.emit("game-never-appeared", game_id),
+                );
+                finish_session(app, game_id, token, Instant::now());
+                return;
+            }
+        }
+        let Some(started) = link(app, game_id, token) else {
+            return;
+        };
+        crate::util::log_if_err("emit game-linked", app.emit("game-linked", game_id));
+        let mut session = FolderSession { last_seen: started };
+        let ended = loop {
+            std::thread::sleep(pace.poll);
+            if let Some(ended) = session.look(is_played(), Instant::now(), pace.pause) {
+                break ended;
+            }
+        };
+        finish_session(app, game_id, token, ended);
+    }
+
+    /// The full paths of the programs running now, as far as Windows tells.
+    pub(super) fn running_programs() -> Vec<String> {
+        let mut programs = Vec::new();
+        let _: Option<()> = for_each_process(|pid, _| {
+            programs.extend(crate::overlay::exe_path(pid));
+            None
+        });
+        programs
+    }
+
     /// How the search for a launched game ended.
     enum Find<T> {
         Found(T),
@@ -302,12 +470,13 @@ mod imp {
         Replaced,
     }
 
-    /// Poll `found` until it yields, the find window ends, or the launch
+    /// Poll `found` until it yields, the window `timeout` ends, or the launch
     /// `token` of `game_id` is no longer the current one.
     fn find_game<R: Runtime, T>(
         app: &AppHandle<R>,
         game_id: &str,
         token: u64,
+        timeout: Duration,
         mut found: impl FnMut() -> Option<T>,
     ) -> Find<T> {
         let state = app.state::<AppState>();
@@ -318,7 +487,7 @@ mod imp {
                 .get(game_id)
                 .is_some_and(|s| s.token == token)
         };
-        let outcome = wait_until_some(FIND_TIMEOUT, FIND_POLL, || {
+        let outcome = wait_until_some(timeout, FIND_POLL, || {
             if current() {
                 found().map(Find::Found)
             } else {
@@ -389,6 +558,26 @@ mod imp {
             )
         };
         (status == ERROR_SUCCESS).then_some(data)
+    }
+
+    /// The value that makes a key of HKCR a link scheme is there, whatever it
+    /// holds. Anything else, a failed read included, is a "no".
+    pub(super) fn is_scheme_registered(scheme: &str) -> bool {
+        let (subkey, value) = (wide(scheme), wide("URL Protocol"));
+        // SAFETY: both name buffers are NUL-terminated wide strings that
+        // outlive the call, and no buffer is given for the data.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CLASSES_ROOT,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(value.as_ptr()),
+                RRF_RT_ANY,
+                None,
+                None,
+                None,
+            )
+        };
+        status == ERROR_SUCCESS
     }
 
     /// UTF-16, null-terminated, for the wide Win32 registry APIs.
@@ -500,7 +689,9 @@ mod imp {
         use tauri::Manager as _;
         use tauri::test::MockRuntime;
 
-        use super::{finish_session, watch_exe};
+        use super::{Pace, finish_session, running_programs, watch_exe, watch_folder};
+        use crate::process_watch::GameFolder;
+        use crate::process_watch::stand_in::StandIn;
         use crate::state::AppState;
         use crate::state::tests::failing_saves;
 
@@ -631,6 +822,104 @@ mod imp {
             );
         }
 
+        /// Every Windows knows web links; none knows a scheme nobody made, and
+        /// a file type is not a scheme.
+        #[test]
+        fn epic_start_asks_windows_for_the_scheme() {
+            assert!(super::is_scheme_registered("https"));
+            assert!(!super::is_scheme_registered("aigc-no-such-scheme"));
+            assert!(!super::is_scheme_registered(".txt"));
+        }
+
+        /// The names of the session events the page gets, in order, each with
+        /// whether the launch of "g1" still held its slot at that moment.
+        fn session_events(
+            app: &tauri::AppHandle<MockRuntime>,
+        ) -> std::sync::Arc<parking_lot::Mutex<Vec<(&'static str, bool)>>> {
+            use tauri::Listener as _;
+
+            let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+            for name in ["game-linked", "game-never-appeared", "game-finished"] {
+                let record = std::sync::Arc::clone(&seen);
+                let handle = app.clone();
+                app.listen_any(name, move |event| {
+                    assert_eq!(event.payload(), r#""g1""#, "{name}");
+                    let state = handle.state::<AppState>();
+                    let held = state.active_sessions.lock().contains_key("g1");
+                    record.lock().push((name, held));
+                });
+            }
+            seen
+        }
+
+        /// Only a stranger and a crash reporter run: the page is told that the
+        /// game never appeared while the launch still holds its slot, then it
+        /// is set back, and no play time is booked.
+        #[test]
+        fn folder_watch_tells_the_page_that_no_game_appeared() {
+            let fixture = one_game("folder_nothing");
+            let app = fixture.app.handle();
+            let events = session_events(app);
+            let token = super::super::reserve(&app.state::<AppState>(), "g1").unwrap();
+            let pace = Pace {
+                find: Duration::ZERO,
+                ..super::FOLDER_PACE
+            };
+            let folder = GameFolder::new(r"C:\Games\Foo", r"C:\Games\Foo\Start.exe");
+
+            watch_folder(app, "g1", &folder, token, &pace, || {
+                vec![
+                    r"C:\Games\Other\Play.exe".to_owned(),
+                    r"C:\Games\Foo\CrashReporter.exe".to_owned(),
+                ]
+            });
+
+            assert_eq!(
+                *events.lock(),
+                [("game-never-appeared", true), ("game-finished", false)]
+            );
+            assert_eq!(minutes(&fixture.app), 0);
+        }
+
+        /// Real programs: the listed one ends by itself, the one it left
+        /// running is the game, and the session lasts until that one ends too.
+        #[test]
+        fn folder_watch_follows_real_programs_to_the_last() {
+            let fixture = one_game("folder_real");
+            let app = fixture.app.handle().clone();
+            let events = session_events(&app);
+            let token = super::super::reserve(&app.state::<AppState>(), "g1").unwrap();
+            let dir = fixture.path.parent().unwrap().join("Foo");
+            let mut starter = StandIn::start(&dir, "Launcher.exe", 3);
+            let mut game = StandIn::start(&dir, "Play.exe", 120);
+            let folder = GameFolder::new(
+                &dir.display().to_string(),
+                &dir.join("Launcher.exe").display().to_string(),
+            );
+            let pace = Pace {
+                find: Duration::from_secs(30),
+                poll: Duration::from_millis(250),
+                pause: Duration::from_secs(4),
+            };
+            let watcher_app = app.clone();
+            let watcher = std::thread::spawn(move || {
+                watch_folder(&watcher_app, "g1", &folder, token, &pace, running_programs);
+            });
+
+            starter.wait();
+            // Longer than the pause: only the game can hold the session now.
+            std::thread::sleep(Duration::from_secs(6));
+            let while_played = events.lock().clone();
+            game.stop();
+            watcher.join().unwrap();
+
+            assert_eq!(while_played, [("game-linked", true)]);
+            assert_eq!(
+                *events.lock(),
+                [("game-linked", true), ("game-finished", false)]
+            );
+        }
+
         /// Steam killed mid-session leaves its running flag at 1: the session
         /// ends at the last poll that saw the Steam client, not at the cap.
         #[test]
@@ -707,10 +996,117 @@ mod imp {
     }
 }
 
+/// Harmless programs that stand in for a game's.
+#[cfg(windows)]
+#[cfg(test)]
+pub(crate) mod stand_in {
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+
+    /// A running copy of Windows' own `ping`, ended on drop.
+    pub(crate) struct StandIn(Child);
+
+    impl StandIn {
+        /// Run a copy named `name` in `dir` for about `seconds`.
+        pub(crate) fn start(dir: &Path, name: &str, seconds: u32) -> Self {
+            let ping = Path::new(&std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("ping.exe");
+            std::fs::create_dir_all(dir).unwrap();
+            let program = dir.join(name);
+            std::fs::copy(ping, &program).unwrap();
+            let child = Command::new(program)
+                .args(["-n", &(seconds + 1).to_string(), "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            Self(child)
+        }
+
+        /// Wait until it ends by itself.
+        pub(crate) fn wait(&mut self) {
+            assert!(self.0.wait().unwrap().success(), "the stand-in failed");
+        }
+
+        pub(crate) fn stop(&mut self) {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    /// What counts is a program below the folder that is no helper; the one
+    /// the store lists counts whatever it is called.
+    #[test]
+    fn folder_watch_counts_the_programs_of_the_folder() {
+        let folder = GameFolder::new("C:/Games/Foo/", r"C:\Games\Foo\Launcher.exe");
+        for (program, counts) in [
+            (r"C:\Games\Foo\Launcher.exe", true),
+            (r"c:\games\FOO\launcher.EXE", true),
+            (r"C:\Games\Foo\Bin\Play.exe", true),
+            (r"C:\Games\Foo\Bin\Launcher.exe", false),
+            (r"C:\Games\Foo\CrashReportClient.exe", false),
+            (r"C:\Games\Foo\Redist\vc_redist.x64.exe", false),
+            (r"C:\Games\Foo 2\Play.exe", false),
+            (r"C:\Games\Play.exe", false),
+            (r"D:\Games\Foo\Play.exe", false),
+            ("Play.exe", false),
+            ("", false),
+        ] {
+            assert_eq!(folder.is_played(&[program.to_owned()]), counts, "{program}");
+        }
+        assert!(!folder.is_played(&[]));
+        // A folder that is a whole drive says nothing about a program on it.
+        let drive = GameFolder::new("C:\\", r"C:\Play.exe");
+        assert!(!drive.is_played(&[r"C:\Play.exe".to_owned()]));
+    }
+
+    /// A starter that ends after two seconds, a pause, then the game: one
+    /// session, from the first program to the last look that saw the game. The
+    /// crash reporter and the stranger that stay do not keep it open.
+    #[test]
+    fn folder_watch_times_the_game_and_not_its_starter() {
+        let folder = GameFolder::new(r"C:\Games\Foo", r"C:\Games\Foo\Start.exe");
+        let start = Instant::now();
+        let at = |second: u64| start + Duration::from_secs(second);
+        let mut session = FolderSession { last_seen: start };
+        let ended = (2..4_000).step_by(2).find_map(|second| {
+            let mut programs = vec![
+                r"C:\Games\Foo\CrashReporter.exe".to_owned(),
+                r"C:\Games\Other\Play.exe".to_owned(),
+            ];
+            if second <= 2 {
+                programs.push(r"C:\Games\Foo\Start.exe".to_owned());
+            }
+            if (10..=2_400).contains(&second) {
+                programs.push(r"C:\Games\Foo\Bin\Play.exe".to_owned());
+            }
+            session
+                .look(
+                    folder.is_played(&programs),
+                    at(second),
+                    Duration::from_secs(10),
+                )
+                .map(|ended| (second, ended))
+        });
+
+        assert_eq!(ended, Some((2_410, at(2_400))));
+        let played = Session {
+            token: 1,
+            started: Some(start),
+        };
+        assert_eq!(played.minutes_until(at(2_400)), 40);
+    }
 
     /// Play time rounds to the nearest minute, so short sessions add up instead
     /// of each being cut to zero.

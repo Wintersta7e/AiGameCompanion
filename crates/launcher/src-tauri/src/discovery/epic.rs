@@ -376,7 +376,7 @@ impl CatalogueItem<'_> {
 
 /// Whether `part` may stand in a game's id and in its start link: nothing that
 /// needs escaping, and no `..`.
-fn is_id_part(part: &str) -> bool {
+pub(crate) fn is_id_part(part: &str) -> bool {
     (1..=100).contains(&part.len())
         && part
             .bytes()

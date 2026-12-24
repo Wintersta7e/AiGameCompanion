@@ -175,6 +175,8 @@ commands::chat::tests::a_read_only_run_deletes_no_saved_chat run
 commands::chat::tests::a_stale_new_chat_keeps_the_saved_one run
 commands::chat::tests::another_window_cannot_take_the_chat_off_screen run
 commands::chat::tests::load_needs_the_shown_linked_window run
+commands::games::epic_start_tests::epic_link_takes_checked_parts_only run
+commands::games::epic_start_tests::epic_start_opens_the_link_or_nothing run
 commands::games::event_order_tests::game_finished_follows_the_last_played_time run
 commands::games::failed_save_tests::a_failed_last_played_save_reaches_the_page run
 commands::games::failed_save_tests::a_failed_scan_save_reaches_the_page run
@@ -182,6 +184,7 @@ commands::games::found_program_tests::the_program_found_at_launch_is_kept_for_it
 commands::games::launch_refusal_tests::a_refused_launch_can_be_tried_again run
 commands::games::launch_refusal_tests::a_running_game_is_not_launched_again run
 commands::games::launch_refusal_tests::an_exe_named_in_capitals_can_be_launched run
+commands::games::launch_refusal_tests::epic_start_of_a_damaged_id_can_be_tried_again run
 commands::games::tests::a_scan_says_anew_who_vouches_for_a_game run
 commands::games::tests::complete_scan_carries_playtime_across run
 commands::games::tests::complete_scan_drops_uninstalled_games run
@@ -272,6 +275,8 @@ placement::tests::rects_saturate_and_need_an_area run
 placement::tests::reference_cases run
 placement::tests::user_moved_tolerance run
 process_watch::tests::a_session_rounds_to_the_nearest_minute run
+process_watch::tests::folder_watch_counts_the_programs_of_the_folder run
+process_watch::tests::folder_watch_times_the_game_and_not_its_starter run
 region::tests::a_rect_outside_the_frame_crops_nothing run
 region::tests::a_stored_region_keeps_unknown_keys run
 region::tests::invalid_regions_do_not_parse run

@@ -35,6 +35,12 @@ const SKIP_PATTERNS: &[&str] = &[
 /// Steam CDN base URL for app images.
 const STEAM_CDN: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
 
+/// Whether the lower-cased file name `stem` is one of the programs that come
+/// with a game and are not it: an installer, an updater, a crash reporter.
+pub(crate) fn is_helper_program(stem: &str) -> bool {
+    SKIP_PATTERNS.iter().any(|pattern| stem.contains(pattern))
+}
+
 /// Discover installed Steam games.
 ///
 /// Returns an alphabetically sorted list of games found across all Steam
@@ -234,11 +240,7 @@ fn collect_exes(dir: &Path, out: &mut Vec<(PathBuf, u64)>, depth: u32) {
                 .file_stem()
                 .map_or_default(|s| s.to_string_lossy().to_lowercase());
 
-            let is_skip = SKIP_PATTERNS
-                .iter()
-                .any(|pat| file_name_lower.contains(pat));
-
-            if !is_skip {
+            if !is_helper_program(&file_name_lower) {
                 let size = entry.metadata().map_or(0, |m| m.len());
                 out.push((path, size));
             }

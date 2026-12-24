@@ -186,8 +186,15 @@ fn do_launch<R: tauri::Runtime>(
         } else {
             return Err(format!("Invalid source_id: {source_id}"));
         }
+    } else if game.source == GameSource::Epic {
+        let is_registered = crate::process_watch::is_scheme_registered;
+        start_epic_game(&game, is_registered, |link| {
+            app.opener()
+                .open_url(link, None::<&str>)
+                .map_err(|e| format!("Failed to launch: {e}"))
+        })?;
     } else {
-        // For non-Steam games, launch via exe_path directly
+        // For any other game, launch via exe_path directly
         let exe_path = stored_exe(&game)?;
         app.opener()
             .open_path(exe_path, None::<&str>)
@@ -198,7 +205,40 @@ fn do_launch<R: tauri::Runtime>(
     Ok(())
 }
 
-/// The executable a game from outside Steam is launched by, or why it cannot
+/// Have Epic's launcher start `game`, by its link and nothing else: the program
+/// Epic lists comes from a file other accounts of the PC may be able to write.
+fn start_epic_game(
+    game: &Game,
+    is_registered: impl FnOnce(&str) -> bool,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let link = epic_link(game)?;
+    if !is_registered(EPIC_SCHEME) {
+        return Err(format!(
+            "Epic is not set up on this PC, so {} cannot be started from here.",
+            game.name
+        ));
+    }
+    open(&link)
+}
+
+/// The scheme of the links Epic's launcher opens.
+const EPIC_SCHEME: &str = "com.epicgames.launcher";
+
+/// The link that starts `game`. The stored id is checked again, because the
+/// library is a file too.
+fn epic_link(game: &Game) -> Result<String, String> {
+    let id = game.source_id.as_deref().unwrap_or_default();
+    let parts: Vec<&str> = id.split(':').collect();
+    match parts.as_slice() {
+        [namespace, item, app] if parts.iter().all(|part| discovery::epic::is_id_part(part)) => Ok(
+            format!("{EPIC_SCHEME}://apps/{namespace}%3A{item}%3A{app}?action=launch&silent=true"),
+        ),
+        _ => Err(format!("The stored Epic id of {} is not valid", game.name)),
+    }
+}
+
+/// The executable a game of no store is launched by, or why it cannot
 /// be: the file must exist and be an `.exe`.
 fn stored_exe(game: &Game) -> Result<&str, String> {
     let exe_path = game
@@ -232,6 +272,18 @@ fn after_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, game: &Game, token:
     if game.source == GameSource::Steam {
         let app_id = game.source_id.clone().unwrap_or_default();
         crate::process_watch::spawn_steam_watch(app.clone(), game_id.to_owned(), app_id, token);
+    } else if game.source == GameSource::Epic
+        && let Some(dir) = &game.install_dir
+    {
+        // The program Epic lists may only start the game, so its folder counts.
+        let listed = game.exe_path.as_deref().unwrap_or_default();
+        crate::process_watch::spawn_folder_watch(
+            app.clone(),
+            game_id.to_owned(),
+            dir,
+            listed,
+            token,
+        );
     } else {
         // Non-Steam: watch by executable name, resolving it on demand if needed.
         let mut exe_name = game.exe_name.clone();
@@ -761,6 +813,28 @@ mod launch_refusal_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A library that names a bad id for an Epic game opens nothing, and the
+    /// game can be launched again.
+    #[test]
+    fn epic_start_of_a_damaged_id_can_be_tried_again() {
+        let dir = fresh_dir("epic");
+        let games = serde_json::json!([
+            { "id": "epic_a", "name": "One", "source": "epic", "source_id": "ns:a/../b:App" },
+            { "id": "epic_b", "name": "Two", "source": "epic" },
+        ]);
+        let app = library(&dir, &games);
+        for (id, name) in [("epic_a", "One"), ("epic_b", "Two")] {
+            let launched =
+                tauri::async_runtime::block_on(launch_game(id.to_owned(), app.handle().clone()));
+            assert_eq!(
+                launched,
+                Err(format!("The stored Epic id of {name} is not valid"))
+            );
+            assert!(app.state::<AppState>().active_sessions.lock().is_empty());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Windows does not care about the case of a file name, so neither may the
     /// check that a game's file is a program.
     #[test]
@@ -860,6 +934,143 @@ mod found_program_tests {
                 ),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod epic_start_tests {
+    use super::{epic_link, start_epic_game};
+    use crate::models::{Game, GameSource};
+
+    fn epic_game(source_id: Option<&str>) -> Game {
+        Game {
+            name: "Foo".to_owned(),
+            source: GameSource::Epic,
+            source_id: source_id.map(str::to_owned),
+            exe_path: Some(r"C:\Games\Foo\Start.exe".to_owned()),
+            ..Game::default()
+        }
+    }
+
+    const LINK: &str =
+        "com.epicgames.launcher://apps/ns-1%3Aitem_2%3AApp.3?action=launch&silent=true";
+
+    /// Only ids that need no escaping, and exactly three of them, make a link.
+    #[test]
+    fn epic_link_takes_checked_parts_only() {
+        let link = epic_link(&epic_game(Some("ns-1:item_2:App.3")));
+        assert_eq!(link.as_deref(), Ok(LINK));
+
+        let refused = Err("The stored Epic id of Foo is not valid".to_owned());
+        assert_eq!(epic_link(&epic_game(None)), refused);
+        for id in ["", "ns", "ns:item", "ns:item:App:more", "::"] {
+            assert_eq!(epic_link(&epic_game(Some(id))), refused, "{id}");
+        }
+        let long = "a".repeat(101);
+        for bad in [
+            "",
+            "a\"b",
+            "a b",
+            "a%b",
+            "a/b",
+            "..",
+            "a?b",
+            "a&b",
+            long.as_str(),
+        ] {
+            for id in [
+                format!("{bad}:item:App"),
+                format!("ns:{bad}:App"),
+                format!("ns:item:{bad}"),
+            ] {
+                assert_eq!(epic_link(&epic_game(Some(&id))), refused, "{id}");
+            }
+        }
+    }
+
+    /// The link is the only way a game of Epic's is started. Where nothing
+    /// opens such links the user learns why, and nothing is opened.
+    #[test]
+    fn epic_start_opens_the_link_or_nothing() {
+        for (source_id, registered, opened, result) in [
+            ("ns-1:item_2:App.3", true, vec![LINK], Ok(())),
+            (
+                "ns-1:item_2:App.3",
+                false,
+                vec![],
+                Err("Epic is not set up on this PC, so Foo cannot be started from here."),
+            ),
+            (
+                "ns-1:item 2:App.3",
+                true,
+                vec![],
+                Err("The stored Epic id of Foo is not valid"),
+            ),
+        ] {
+            let mut seen = Vec::new();
+            let started = start_epic_game(
+                &epic_game(Some(source_id)),
+                |scheme| {
+                    assert_eq!(scheme, "com.epicgames.launcher");
+                    registered
+                },
+                |link| {
+                    seen.push(link.to_owned());
+                    Ok(())
+                },
+            );
+            assert_eq!(seen, opened, "{source_id}, registered: {registered}");
+            assert_eq!(started, result.map_err(str::to_owned));
+        }
+        let failed = start_epic_game(
+            &epic_game(Some("ns:item:App")),
+            |_| true,
+            |_| Err("Failed to launch: no".to_owned()),
+        );
+        assert_eq!(failed, Err("Failed to launch: no".to_owned()));
+    }
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+mod epic_watch_tests {
+    use std::time::Duration;
+
+    use tauri::{Listener as _, Manager as _};
+
+    use super::after_start;
+    use super::launch_refusal_tests::{fresh_dir, library};
+    use crate::process_watch::stand_in::StandIn;
+    use crate::state::AppState;
+
+    /// The program Epic lists is gone already; another one of the folder is
+    /// the game, and the page hears that it runs.
+    #[test]
+    fn an_epic_game_is_found_by_its_folder() {
+        let dir = fresh_dir("epic_watch");
+        let folder = dir.join("foo");
+        let mut playing = StandIn::start(&folder, "Play.exe", 60);
+        let games = serde_json::json!([{
+            "id": "epic_a", "name": "Foo", "source": "epic", "exe_name": "Start.exe",
+            "exe_path": folder.join("Start.exe"), "install_dir": folder,
+        }]);
+        let app = library(&dir, &games);
+        let (linked, heard) = std::sync::mpsc::channel();
+        app.listen_any("game-linked", move |event| {
+            drop(linked.send(event.payload().to_owned()));
+        });
+        let state = app.state::<AppState>();
+        let game = state.launcher.lock().games[0].clone();
+        let token = crate::process_watch::reserve(&state, "epic_a").unwrap();
+
+        after_start(app.handle(), &game, token);
+        let heard = heard.recv_timeout(Duration::from_secs(30));
+        // The watcher finds its launch gone and books nothing.
+        crate::process_watch::release(&state, "epic_a", token);
+        playing.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(heard.as_deref(), Ok(r#""epic_a""#));
     }
 }
 

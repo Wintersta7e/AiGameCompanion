@@ -630,19 +630,23 @@ fn library_match<'a>(exe: &str, games: &'a [Game]) -> Option<&'a Game> {
         .iter()
         .filter_map(|game| {
             let dir = normalize_path(game.install_dir.as_deref()?);
-            let under = is_matchable_dir(&dir)
-                && exe
-                    .strip_prefix(dir.as_str())
-                    .is_some_and(|rest| rest.starts_with('\\'));
-            under.then_some((dir.len(), game))
+            is_below(&exe, &dir).then_some((dir.len(), game))
         })
         .max_by_key(|&(len, _)| len)
         .map(|(_, game)| game)
 }
 
+/// Whether the program `exe` lies below a game's folder `dir`, both normalised.
+pub(crate) fn is_below(exe: &str, dir: &str) -> bool {
+    is_matchable_dir(dir)
+        && exe
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
 /// The form paths are compared in: lower-cased, `/` read as `\`, trailing
 /// separators removed.
-fn normalize_path(path: &str) -> String {
+pub(crate) fn normalize_path(path: &str) -> String {
     path.to_lowercase()
         .replace('/', "\\")
         .trim_end_matches('\\')
@@ -659,7 +663,7 @@ fn is_matchable_dir(dir: &str) -> bool {
 }
 
 /// The exe's file name with a trailing `.exe` removed, case-insensitively.
-fn exe_stem(exe: &str) -> String {
+pub(crate) fn exe_stem(exe: &str) -> String {
     let file = exe.rsplit(['\\', '/']).next().unwrap_or_default();
     let stem = file
         .len()
@@ -672,6 +676,9 @@ fn exe_stem(exe: &str) -> String {
         .unwrap_or(file);
     stem.to_owned()
 }
+
+#[cfg(windows)]
+pub(crate) use imp::exe_path;
 
 #[cfg(windows)]
 fn foreground_game(self_pid: u32) -> Option<GameInfo> {
@@ -886,7 +893,8 @@ mod imp {
         })
     }
 
-    fn exe_path(pid: u32) -> Option<String> {
+    /// The full path of the program the process `pid` runs, when Windows tells.
+    pub(crate) fn exe_path(pid: u32) -> Option<String> {
         // SAFETY: OpenProcess returns a handle we own and close below; the
         // buffer and length live for the whole call.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
