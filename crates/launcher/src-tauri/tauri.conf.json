@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "AI Game Companion",
         "width": 1100,
         "height": 700,
@@ -22,6 +23,7 @@
       },
       {
         "label": "overlay",
+        "create": false,
         "title": "Sage Overlay",
         "width": 400,
         "height": 760,

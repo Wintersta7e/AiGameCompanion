@@ -309,6 +309,7 @@ state::tests::unreadable_region_drops_its_entry run
 state::tests::unreadable_state_is_never_overwritten run
 state::tests::writable_outcomes_stay_writable run
 tests::hotkey_labels_are_the_documented_chords run
+tests::no_window_opens_before_the_state_its_page_asks_for run
 tests::the_previous_log_is_kept_at_start run
 trust::tests::acl_denies_everything_unlisted run
 trust::tests::app_manifest_matches_handlers run

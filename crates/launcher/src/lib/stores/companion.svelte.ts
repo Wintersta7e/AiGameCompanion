@@ -152,11 +152,12 @@ export async function loadProvider(): Promise<void> {
 /**
  * Keep this window's provider switch current: the backend announces CLI
  * detection finishing, a choice made in the overlay, a key saved, or a model
- * changed in Settings.
+ * changed in Settings. A detection that ended before this window was listening
+ * is announced to nobody, so the state is read again once it is.
  */
 export function followProviderChanges(): void {
   void listen('providers-changed', () => {
     void refreshAvailability();
     void loadProvider();
-  });
+  }).then(refreshAvailability);
 }

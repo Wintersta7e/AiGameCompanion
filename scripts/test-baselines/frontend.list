@@ -101,6 +101,7 @@ accent store: the color shown is the color stored for the panel run
 afterSend: a shown shot becomes sent, anything else stays run
 chatNoticeText: a chat kept as a copy says what was left out and that a copy was kept run
 chatViewAction: a view replaces the chat only when its generation changed run
+companion store: a look for the CLIs that ends before the page listens still counts run
 companion store: a saved pick gives way to a later choice made in the overlay run
 companion store: no provider is missing before the CLIs were looked for run
 countUp: counts to the number, and the next one goes on from what is shown run
