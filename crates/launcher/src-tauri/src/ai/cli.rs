@@ -2561,8 +2561,8 @@ pub(super) mod tests {
     /// A fresh, empty directory for one test.
     fn fresh_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("aigc-test-{name}-{}", std::process::id()));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).unwrap();
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
         }
         std::fs::create_dir_all(&dir).unwrap();
         dir

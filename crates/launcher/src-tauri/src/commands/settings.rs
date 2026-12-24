@@ -387,13 +387,18 @@ mod tests {
     }
 
     /// Remove the state file (or the directory standing in for it) and its
-    /// temp file, where they exist.
+    /// temp file. One that is not there needs no removing: asking first proves
+    /// nothing, as it can be gone by the time it is removed.
     fn remove(path: &std::path::Path) {
         for path in [path.to_path_buf(), path.with_extension("json.tmp")] {
-            if path.is_dir() {
-                std::fs::remove_dir(&path).unwrap();
-            } else if path.exists() {
-                std::fs::remove_file(&path).unwrap();
+            let removed = if path.is_dir() {
+                std::fs::remove_dir(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if let Err(e) = removed {
+                let is_gone = e.kind() == std::io::ErrorKind::NotFound;
+                assert!(is_gone, "{} stays: {e}", path.display());
             }
         }
     }

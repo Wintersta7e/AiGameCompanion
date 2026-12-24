@@ -1827,9 +1827,7 @@ mod tests {
         assert_eq!(held, None, "a refused position changed memory");
 
         let absent = path("writable");
-        if absent.exists() {
-            std::fs::remove_file(&absent).unwrap();
-        }
+        drop(std::fs::remove_file(&absent));
         let state = AppState::load(absent.clone());
         let recorded = record_placement(&state, record.clone());
         let held = state.launcher.lock().overlay_placement.clone();
