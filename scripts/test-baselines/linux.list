@@ -186,6 +186,7 @@ commands::games::launch_refusal_tests::a_running_game_is_not_launched_again run
 commands::games::launch_refusal_tests::an_exe_named_in_capitals_can_be_launched run
 commands::games::launch_refusal_tests::epic_start_of_a_damaged_id_can_be_tried_again run
 commands::games::tests::a_scan_says_anew_who_vouches_for_a_game run
+commands::games::tests::a_trusted_scan_keeps_no_description_from_a_shared_file run
 commands::games::tests::complete_scan_carries_playtime_across run
 commands::games::tests::complete_scan_drops_uninstalled_games run
 commands::games::tests::complete_scan_keeps_other_sources run
@@ -251,6 +252,7 @@ overlay::tests::a_closed_target_is_announced_to_the_page run
 overlay::tests::a_failed_position_save_is_reported run
 overlay::tests::a_game_from_a_shared_file_waits_for_the_user run
 overlay::tests::a_recorded_placement_keeps_the_stored_unknown_keys run
+overlay::tests::a_trusted_game_goes_before_one_from_a_shared_file run
 overlay::tests::another_window_cannot_link_the_game run
 overlay::tests::classify_cases run
 overlay::tests::every_overlay_hide_goes_through_overlay_hide run

@@ -612,13 +612,22 @@ pub(crate) fn identity_text(s: &str) -> String {
 
 /// The library game `exe` belongs to: its `exe_path` equals `exe`, or `exe`
 /// lies under its `install_dir`. An `exe_path` match wins; of several matching
-/// directories the longest wins.
+/// directories the longest wins. A game only a file other accounts may write
+/// knows of counts when no other matches, however well it fits: such a file
+/// must not take a program away from a trusted game.
 fn library_match<'a>(exe: &str, games: &'a [Game]) -> Option<&'a Game> {
     let exe = normalize_path(exe);
     if exe.is_empty() {
         return None;
     }
-    let by_exe = games.iter().find(|game| {
+    let (shared, trusted): (Vec<&Game>, Vec<&Game>) =
+        games.iter().partition(|game| game.from_shared_file);
+    best_match(&exe, &trusted).or_else(|| best_match(&exe, &shared))
+}
+
+/// `library_match` among `games`, for a normalised `exe`.
+fn best_match<'a>(exe: &str, games: &[&'a Game]) -> Option<&'a Game> {
+    let by_exe = games.iter().copied().find(|game| {
         game.exe_path
             .as_deref()
             .is_some_and(|path| normalize_path(path) == exe)
@@ -628,9 +637,10 @@ fn library_match<'a>(exe: &str, games: &'a [Game]) -> Option<&'a Game> {
     }
     games
         .iter()
+        .copied()
         .filter_map(|game| {
             let dir = normalize_path(game.install_dir.as_deref()?);
-            is_below(&exe, &dir).then_some((dir.len(), game))
+            is_below(exe, &dir).then_some((dir.len(), game))
         })
         .max_by_key(|&(len, _)| len)
         .map(|(_, game)| game)
@@ -1365,6 +1375,53 @@ mod tests {
                     "{exe}, pid {pid}, from a shared file: {from_shared_file}"
                 );
             }
+        }
+    }
+
+    /// An entry other accounts may have written names the very program of a
+    /// trusted game, or a folder closer to it: the trusted game keeps its name,
+    /// its link and its chat, wherever the entry stands in the library.
+    #[test]
+    fn a_trusted_game_goes_before_one_from_a_shared_file() {
+        let shared = |dir: &str, exe_path: Option<&str>| Game {
+            id: "epic_a".to_owned(),
+            source: GameSource::Epic,
+            from_shared_file: true,
+            ..game("Planted", dir, exe_path)
+        };
+        let nothing_linked = HashSet::new();
+        let exe = r"C:\Games\Foo\bin\foo.exe";
+        let by_folder = steam_game("steam_1", "1");
+        let by_program = Game {
+            exe_path: Some(exe.to_owned()),
+            ..by_folder.clone()
+        };
+        for (label, planted) in [
+            ("same program", shared(r"D:\Other", Some(exe))),
+            ("deeper folder", shared(r"C:\Games\Foo\bin", None)),
+            ("same folder", shared(r"C:\Games\Foo", None)),
+        ] {
+            for trusted in [&by_folder, &by_program] {
+                for games in [
+                    [trusted.clone(), planted.clone()],
+                    [planted.clone(), trusted.clone()],
+                ] {
+                    let found = classify(exe, 7, &games, &nothing_linked);
+                    let first = &games[0].name;
+                    assert_eq!(found.name, "Real Name", "{label}, {first} first");
+                    assert!(found.linked, "{label}, {first} first");
+                    assert_eq!(found.game_key, "library:steam_1", "{label}, {first} first");
+                }
+            }
+
+            let elsewhere = Game {
+                install_dir: Some(r"C:\Games\Bar".to_owned()),
+                ..by_folder.clone()
+            };
+            let found = classify(exe, 7, &[elsewhere, planted], &nothing_linked);
+            assert_eq!(found.name, "Planted", "{label}, no trusted game matches");
+            assert!(!found.linked, "{label}, no trusted game matches");
+            assert_eq!(found.game_key, "library:epic_a", "{label}");
         }
     }
 

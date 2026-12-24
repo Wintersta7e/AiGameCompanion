@@ -35,7 +35,10 @@ fn merge_scan(existing: &[Game], mut outcomes: Vec<ScanOutcome>) -> Vec<Game> {
                 new_game.last_played.clone_from(&prev.last_played);
                 new_game.play_time_minutes = prev.play_time_minutes;
                 new_game.unknown.clone_from(&prev.unknown);
-                if outcome.undescribed.contains(&prev.id) {
+                // What only a file other accounts may write said about a game
+                // is not kept for one the user's own log lists.
+                let is_as_trusted = !prev.from_shared_file || new_game.from_shared_file;
+                if is_as_trusted && outcome.undescribed.contains(&prev.id) {
                     new_game.name.clone_from(&prev.name);
                     new_game.cover_art_path.clone_from(&prev.cover_art_path);
                     new_game.source_id.clone_from(&prev.source_id);
@@ -501,6 +504,47 @@ mod tests {
             assert_eq!(merged[0].source_id.as_deref(), Some(source_id));
             assert_eq!(merged[0].install_dir.as_deref(), Some("new"));
             assert_eq!(merged[0].play_time_minutes, 40);
+        }
+    }
+
+    /// A file other accounts may write named the game before the user's own log
+    /// did: its name, cover and start link must not become the log's. Only play
+    /// time, last played and unknown fields are the user's own either way.
+    #[test]
+    fn a_trusted_scan_keeps_no_description_from_a_shared_file() {
+        let epic = |text: &str, from_shared_file: bool| Game {
+            source: GameSource::Epic,
+            source_id: Some(format!("ns:1:{text}")),
+            cover_art_path: Some(text.to_owned()),
+            from_shared_file,
+            last_played: None,
+            ..game("epic_1", text, 0)
+        };
+        for (stored_shared, listed_shared, expected) in [
+            (true, false, "Listed"),
+            (true, true, "Stored"),
+            (false, true, "Stored"),
+            (false, false, "Stored"),
+        ] {
+            let mut stored = epic("Stored", stored_shared);
+            stored.play_time_minutes = 40;
+            stored.last_played = Some("2026-09-15".to_owned());
+            stored.unknown.insert("notes".to_owned(), "mine".into());
+            let mut scan =
+                ScanOutcome::partial(GameSource::Epic, vec![epic("Listed", listed_shared)]);
+            scan.undescribed.insert("epic_1".to_owned());
+
+            let merged = merge_scan(&[stored], vec![scan]);
+            let label = format!("stored shared {stored_shared}, listed shared {listed_shared}");
+            assert_eq!(merged.len(), 1, "{label}");
+            let found = &merged[0];
+            assert_eq!(found.name, expected, "{label}");
+            assert_eq!(found.cover_art_path.as_deref(), Some(expected), "{label}");
+            let source_id = format!("ns:1:{expected}");
+            assert_eq!(found.source_id, Some(source_id), "{label}");
+            assert_eq!(found.play_time_minutes, 40, "{label}");
+            assert_eq!(found.last_played.as_deref(), Some("2026-09-15"), "{label}");
+            assert_eq!(found.unknown["notes"], "mine", "{label}");
         }
     }
 
